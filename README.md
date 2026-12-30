@@ -41,6 +41,7 @@ Change any of these, or add your own, under Admin, Commands. Units leave out the
 | `TR M1 General Hospital, 1200` | Transport, with destination and starting mileage |
 | `TRC M1 1207` | Transport complete, with ending mileage. `TA` works too |
 | `TRGW M1` | An example of your own transport command. Add one per hospital under Admin, Commands, Add transport place. It changes the unit's address to that place |
+| `CL M1 50 Birch Rd` | Change where M1 is, without changing its call's address or starting a transport. Crews type `CL 50 Birch Rd`. It shows until the unit is dispatched, goes enroute or on scene, transports or logs out. `CL M1` alone removes it |
 | **Clear** button, or `CLR TRN` | For crews: clears their unit with a dispo. The call closes when the last unit clears |
 | `P M1` | Preempt: takes a unit off its call. The call stays open, and goes back to Pending dispatch if no units are left |
 | `L M1` | Log a unit in. It shows in the list, available |

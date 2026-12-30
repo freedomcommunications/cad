@@ -76,7 +76,8 @@ export async function createMap(el, { info, onCall, onUnit } = {}) {
     show(s) {
       marks.forEach((m) => m.remove()); marks = [];
       for (const c of s.calls) if (c.lat != null) { const t = s.types.find((x) => x.code === c.type); const on = c.units.map((id) => s.units.find((u) => u.id === id)?.callsign).filter(Boolean); marks.push(pin('call', `${c.short} ${c.type}${on.length ? `: ${on.join(' ')}` : ''}`, t?.color ?? '#d9822b', [c.lon, c.lat], () => onCall?.(c), c.address)); }
-      for (const u of s.units) if (u.lat != null) { const t = s.statuses.find((x) => x.code === u.status); marks.push(pin('unit', u.callsign, t.color, [u.lon, u.lat], () => onUnit?.(u), `${t.label}, position from ${new Date(u.loc_at).toLocaleTimeString()}`)); }
+      // With no recent GPS, a unit shows where CL said it is.
+      for (const u of s.units) if (!u.gps && u.place && u.place_lat != null) { const t = s.statuses.find((x) => x.code === u.status); marks.push(pin('unit', u.callsign, t.color, [u.place_lon, u.place_lat], () => onUnit?.(u), `${t.label}, at ${u.place}, set ${new Date(u.place_at).toLocaleTimeString()}`)); } else if (u.lat != null) { const t = s.statuses.find((x) => x.code === u.status); marks.push(pin('unit', u.callsign, t.color, [u.lon, u.lat], () => onUnit?.(u), `${t.label}, position from ${new Date(u.loc_at).toLocaleTimeString()}`)); }
     },
     go(c) { if (c?.lat != null) map.easeTo({ center: [c.lon, c.lat], zoom: Math.max(map.getZoom(), 14), duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 500 }); },
     draw(fn) { drawing = fn; map.getCanvas().style.cursor = fn ? 'crosshair' : ''; if (!fn) put(empty); },

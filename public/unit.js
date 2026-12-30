@@ -19,6 +19,8 @@ function keep(e) {
   if (a && u) { u.status = a.status; u.status_at = new Date(e.madeAt + skew).toISOString(); const c = mine(); if (c && s.statuses.find((x) => x.code === a.status)?.clears_call) c.units = c.units.filter((id) => id !== u.id);
     // Show the new destination right away, before it has been sent.
     const to = cmd.actions.find((x) => x.do === 'set_dest'); if (to) { u.dest = to.text.replace(/\{(\w+)\}/g, (_, k) => e.args?.[k] ?? '').trim() || 'Destination saved'; u.dest_address = to.address ?? ''; u.dest_lat = null; } else if (!cmd.actions.some((x) => x.do === 'end_transport')) u.dest = ''; }
+  if (u && a && !cmd.actions.some((x) => x.do === 'end_transport') && s.statuses.find((x) => x.code === a.status)?.needs_call) u.place = '';
+  if (u && cmd?.actions.some((x) => x.do === 'set_place')) { u.place = e.args ? e.args.location ?? '' : e.line.trim().replace(/^\S+\s*/, ''); u.place_lat = null; }
   if (u && cmd?.actions.some((x) => x.do === 'clear_unit')) {
     const c = mine(), free = s.statuses.find((x) => x.available); if (free) { u.status = free.code; u.status_at = new Date(e.madeAt + skew).toISOString(); } u.dest = '';
     if (c) { c.units = c.units.filter((id) => id !== u.id); if (!c.units.length) s.calls = s.calls.filter((x) => x !== c); }
@@ -69,7 +71,7 @@ async function sendNote() {
 }
 function draw() {
   const u = unit(), c = mine(), now = Date.now() + skew, st = u && s.statuses.find((x) => x.code === u.status), band = $('.band');
-  fill(band, u ? [h('span', null, `${u.callsign}: ${st.label}`), h('span', { style: { fontWeight: 400 } }, since(u.status_at, now)), u.log_off && h('span', null, 'You will be logged off when you clear')] : 'Not signed on', h('span.grow'),
+  fill(band, u ? [h('span', null, `${u.callsign}: ${st.label}`), h('span', { style: { fontWeight: 400 } }, since(u.status_at, now)), u.place && h('span', null, `At ${u.place}`), u.log_off && h('span', null, 'You will be logged off when you clear')] : 'Not signed on', h('span.grow'),
     !online && h('span', null, 'No connection, showing the last update'), queue.length > 0 && h('span', null, `${queue.length} waiting to send`), u && online && !queue.length && h('button', { onclick: () => { location.href = '/signon'; } }, 'Change unit'));
   band.style.background = st?.color ?? 'var(--raised)'; band.style.color = st ? inkOn(st.color) : '';
   $('.acts').hidden = $('.cmd').hidden = !u;

@@ -74,6 +74,11 @@ ALTER TABLE calls ADD COLUMN IF NOT EXISTS unverified_reason text NOT NULL DEFAU
 ALTER TABLE units ADD COLUMN IF NOT EXISTS on_duty boolean NOT NULL DEFAULT true;
 ALTER TABLE units ADD COLUMN IF NOT EXISTS status_note text NOT NULL DEFAULT '';
 ALTER TABLE units ADD COLUMN IF NOT EXISTS log_off boolean NOT NULL DEFAULT false;       -- set by LO while on a call: log the unit out as soon as it clears
+-- Where a unit says it is, set by CL. It shows instead of the call's address until the unit's next move, and never changes the call.
+ALTER TABLE units ADD COLUMN IF NOT EXISTS place text NOT NULL DEFAULT '';
+ALTER TABLE units ADD COLUMN IF NOT EXISTS place_lat double precision;
+ALTER TABLE units ADD COLUMN IF NOT EXISTS place_lon double precision;
+ALTER TABLE units ADD COLUMN IF NOT EXISTS place_at timestamptz;
 ALTER TABLE statuses ADD COLUMN IF NOT EXISTS free_only boolean NOT NULL DEFAULT false;   -- can't be used while on a call
 -- How a call ended. Admins edit this list.
 CREATE TABLE IF NOT EXISTS dispositions (code text PRIMARY KEY CHECK (code ~ '^[A-Z0-9-]+$'), label text NOT NULL, active boolean NOT NULL DEFAULT true);

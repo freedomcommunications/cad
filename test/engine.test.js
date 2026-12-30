@@ -255,6 +255,15 @@ test('LO on a call logs the unit off when it clears', async () => {
   ok(await D('L M1')); ok(await D(`D .${k.short} M1`)); ok(await D('P M1')); assert.deepEqual(await u(), [true, false]);                                                                        // not set to log off, so it stays in
   await q(`UPDATE units SET status='AV', on_duty=true`);
 });
+test('CL changes a unit\'s location and nothing else', async () => {
+  await q('UPDATE call_units SET cleared_at=now() WHERE cleared_at IS NULL'); await q(`UPDATE units SET status='AV', on_duty=true, log_off=false`); await q('DELETE FROM map_items'); await q(`INSERT INTO map_items (name,shape,coords) VALUES ('Station 2','point','[-83,40]')`);
+  const u = () => one('SELECT * FROM units WHERE id=$1', [M1.id]), last = async () => (await one('SELECT text FROM call_log ORDER BY id DESC LIMIT 1')).text;
+  no(await D('CL'), /Which unit/); no(await D('CL M1'), /Where is M1/); assert.match(ok(await D('CL M1 station 2')).message, /M1 is now at Station 2$/); assert.deepEqual([(await u()).place, (await u()).place_lat, (await u()).status], ['Station 2', 40, 'AV']);
+  ok(await D('NC MED 1 Stay St')); const k = await one('SELECT * FROM calls ORDER BY id DESC LIMIT 1'); ok(await D(`D .${k.short} M1`)); assert.equal((await u()).place, ''); ok(await D('OS M1'));
+  assert.match(ok(await U('CL 5th / Oak, by the park')).message, /M1 is now at 5th \/ Oak, by the park/); assert.deepEqual([(await u()).place, (await u()).status, await last()], ['5th / Oak, by the park', 'ONS', 'Location: 5th / Oak, by the park']); assert.deepEqual(await one('SELECT address, lat, status FROM calls WHERE id=$1', [k.id]), { address: '1 Stay St', lat: k.lat, status: 'active' }); assert.equal((await one('SELECT dest FROM call_units WHERE unit_id=$1 AND cleared_at IS NULL', [M1.id])).dest, '');
+  ok(await U('CL')); assert.equal((await u()).place, ''); ok(await D('CL M1 2 Elm St')); ok(await U('TR Mercy')); assert.equal((await u()).place, ''); ok(await D('CL M1 Gas station')); ok(await U('CLR TRN')); assert.equal((await u()).place, 'Gas station');
+  ok(await D('LO M1')); assert.equal((await u()).place, ''); no(await D('CL M1 here'), /logged out/); ok(await D('L M1')); await q('DELETE FROM map_items');
+});
 test('reopen and priority', async () => { ok(await D('PRI 2 1')); ok(await D('X 2 Done')); assert.equal((await one('SELECT status FROM units WHERE id=$1', [M1.id])).status, 'AV'); ok(await D('RO 2')); no(await D('RO 2'), /already open/); });
 test('a box picks its units for a call, and says who was skipped', async () => {
   const { save, remove } = await import('../server/admin.js'), { addBoxes } = await import('../server/boxes.js'), { boxUnits, boxText } = await import('../public/boxes.js');

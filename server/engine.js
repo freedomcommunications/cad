@@ -6,7 +6,7 @@ import { takeDates, boxDates } from './dates.js';
 
 export class Say extends Error { constructor(m, extra) { super(m); this.extra = extra; } }                       // a message meant for the person at the screen
 export const FIELD_TYPES = ['unit', 'units', 'call', 'target', 'type', 'dispo', 'priority', 'text', 'number'];
-export const ACTIONS = ['create_call', 'assign', 'set_status', 'log', 'set_field', 'close_call', 'reopen_call', 'open_call', 'search_calls', 'print_call', 'unverify', 'unit_login', 'unit_logout', 'change_call', 'set_dest', 'end_transport', 'preempt', 'clear_unit'];
+export const ACTIONS = ['create_call', 'assign', 'set_status', 'log', 'set_field', 'close_call', 'reopen_call', 'open_call', 'search_calls', 'print_call', 'unverify', 'unit_login', 'unit_logout', 'change_call', 'set_dest', 'end_transport', 'preempt', 'clear_unit', 'set_place'];
 const SETTABLE = ['priority', 'type', 'address', 'cross_street', 'caller', 'phone'];
 
 /** The command word: everything up to a space or a dot, so "D .12" and "D.12" both start with D. */
@@ -17,7 +17,7 @@ export const formatOf = (cmd, isUnit) => [cmd.code, ...cmd.fields
 
 /** Puts a unit in service and available. Used by L, and when a crew signs on from the website. */
 export async function logIn(unitId, c) {
-  await q(`UPDATE units SET on_duty=true, log_off=false, status=COALESCE((SELECT code FROM statuses WHERE available ORDER BY sort LIMIT 1), status), status_at=now(), status_note='' WHERE id=$1 AND NOT on_duty`, [unitId], c);
+  await q(`UPDATE units SET on_duty=true, log_off=false, place='', status=COALESCE((SELECT code FROM statuses WHERE available ORDER BY sort LIMIT 1), status), status_at=now(), status_note='' WHERE id=$1 AND NOT on_duty`, [unitId], c);
 }
 export async function findCall(token, c, openOnly = false) {
   const t = String(token).replace(/^[#.]/, '');
@@ -237,7 +237,7 @@ async function execute(ctx, input, c) {
   const cleared = [];
   async function logOut(u) {
     const off = await one('SELECT code FROM statuses WHERE NOT available AND NOT needs_call ORDER BY sort DESC LIMIT 1', [], c) ?? { code: u.status };
-    await q(`UPDATE units SET on_duty=false, log_off=false, status=$2, status_at=$3, status_note='' WHERE id=$1`, [u.id, off.code, at], c);
+    await q(`UPDATE units SET on_duty=false, log_off=false, place='', status=$2, status_at=$3, status_note='' WHERE id=$1`, [u.id, off.code, at], c);
     const n = (await c.query('UPDATE sessions SET unit_id=NULL WHERE unit_id=$1', [u.id])).rowCount; warned.delete(`${ctx.user.id}|${u.id}`); lines.push(`${u.callsign} logged out${n ? ', crew signed off' : ''}`);
   }
   const crewOf = async (u) => q('SELECT DISTINCT x.username, x.name FROM sessions s JOIN users x ON x.id=s.user_id WHERE s.unit_id=$1 ORDER BY 1', [u.id], c);
@@ -251,6 +251,8 @@ async function execute(ctx, input, c) {
     // A late report can't be stamped earlier than the assignment it belongs to.
     const when = cu && at < cu.assigned_at ? cu.assigned_at : at;
     await q('UPDATE units SET status=$2, status_at=$3, status_note=$4 WHERE id=$1', [u.id, s.code, when, extra ?? ''], c);
+    // A location set with CL lasts until the unit's next move on a call, like being dispatched, going on scene or transporting.
+    if (cu && s.needs_call && !cmd.actions.some((x) => x.do === 'end_transport')) await q(`UPDATE units SET place='' WHERE id=$1`, [u.id], c);
     if (cu) {
       // Going back to work on the call, like on scene again, puts the unit's address back to the call.
       if (cu.dest && s.needs_call && !cmd.actions.some((x) => x.do === 'set_dest' || x.do === 'end_transport')) await q(`UPDATE call_units SET dest='', dest_address='', dest_lat=NULL, dest_lon=NULL WHERE id=$1`, [cu.id], c);
@@ -392,8 +394,23 @@ async function execute(ctx, input, c) {
       for (const u of units) {
         const cu = await current(u); if (!cu) throw new Say(`${u.callsign} isn't on a call.`);
         const r = await verify(a.address || to, { c }), at_ = r.state === 'yes' ? r.match : null, address = a.address || (at_ && !at_.id.startsWith('m') && at_.label !== to ? at_.label : '');
-        await q('UPDATE call_units SET dest=$2, dest_address=$3, dest_lat=$4, dest_lon=$5 WHERE id=$1', [cu.id, to, address, at_?.lat ?? null, at_?.lon ?? null], c);
+        await q('UPDATE call_units SET dest=$2, dest_address=$3, dest_lat=$4, dest_lon=$5 WHERE id=$1', [cu.id, to, address, at_?.lat ?? null, at_?.lon ?? null], c); await q(`UPDATE units SET place='' WHERE id=$1`, [u.id], c);
         await write(cu.call_id, u.id, `Transporting to ${to}${address ? `, ${address}` : ''}`); lines.push(`to ${to}`);
+      }
+    } else if (a.do === 'set_place') {
+      // Only the unit's location changes. The call's address, any transport and the unit's status stay as they are.
+      if (!units.length) throw new Say(`Which unit? ${fmt()}`);
+      for (const u of units) {
+        if (!u.on_duty) throw new Say(`${u.callsign} is logged out. Log it in with L ${u.callsign}.`);
+        const cu = await current(u), typed = String(v.location ?? '').trim().slice(0, 300);
+        if (!typed) {
+          if (!u.place) throw new Say(`Where is ${u.callsign}? ${fmt()}`);
+          await q(`UPDATE units SET place='' WHERE id=$1`, [u.id], c); if (cu) await write(cu.call_id, u.id, `Location removed (was ${u.place})`); lines.push(`${u.callsign} location removed`); continue;
+        }
+        const r = await verify(typed, { c }), m = r.state === 'yes' ? r.match : null, to = m?.label ?? typed;
+        await q('UPDATE units SET place=$2, place_lat=$3, place_lon=$4, place_at=$5 WHERE id=$1', [u.id, to, m?.lat ?? null, m?.lon ?? null, at], c);
+        if (cu) await write(cu.call_id, u.id, `Location: ${to}`);
+        lines.push(`${u.callsign} is now at ${to}${listed && !m ? ', which is not in the address list, so it has no spot on the map' : ''}`);
       }
     } else if (a.do === 'end_transport') {
       if (!units.length) throw new Say(`Which unit? ${fmt()}`);

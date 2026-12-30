@@ -52,6 +52,7 @@ const tables = {
       if (['unit_logout', 'preempt'].includes(a.do) && roles.includes('unit')) throw new Say('Only dispatch can log units out or preempt them, so untick Unit.');
       if (a.do === 'change_call' && !has(['call', 'target'])) throw new Say('Changing a call needs a Call number blank, or a Unit or call number blank.');
       if (a.do === 'change_call' && roles.includes('unit')) throw new Say('Changing calls only works on the dispatch screen, so untick Unit.');
+      if (a.do === 'set_place' && !(has(['unit', 'units']) && fields.some((f) => f.key === 'location' && f.type === 'text'))) throw new Say('Changing a location needs a Unit blank and a Location blank.');
       if (['set_dest', 'end_transport'].includes(a.do) && !has(['unit', 'units'])) throw new Say('A transport needs a Unit blank.');
       if (a.do === 'set_dest') {
         need(a.text, 'The place to transport to');

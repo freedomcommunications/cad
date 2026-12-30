@@ -30,6 +30,7 @@ export const commands = [
   ['OS', 'On scene', ['ONS'], B, [unit], [st('ONS')], true, '#cf3f4f', 40],
   ['TR', 'Transport', ['TRN'], B, [unit, text('destination', 'Destination', true), num('mileage', 'Starting mileage')], [st('TRN'), { do: 'set_dest', text: '{destination}' }, log('Starting mileage {mileage}')], true, '#8a63d2', 50],
   ['TRC', 'Transport complete', ['TA', 'ARR'], B, [unit, num('mileage', 'Ending mileage')], [{ do: 'end_transport' }, st('ARR'), log('Ending mileage {mileage}')], true, '#4a7fd6', 60],
+  ['CL', 'Change location', [], B, [unit, text('location', 'Location')], [{ do: 'set_place' }], true, '#3f8f9b', 65],
   ['CLR', 'Clear', [], ['unit'], [unit, { key: 'disposition', type: 'dispo', label: 'Dispo', required: true }, text('comment', 'Comment')], [{ do: 'clear_unit' }], true, '#2e9e6b', 75],
   ['UAD', 'UAD', ['BSY'], B, [unit, text('reason', 'Reason')], [st('BSY')], true, '#7d8b99', 80],
   ['OOS', 'Out of service', [], B, [unit, text('reason', 'Reason')], [st('OOS')], true, '#4b5966', 90],
