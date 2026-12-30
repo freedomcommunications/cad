@@ -1,5 +1,6 @@
 import { $, h, api, fill, topbar, field, select, chip, dialog } from './lib.js';
 import { createMap } from './map.js';
+import { addressBox } from './address.js';
 const check = (label, on = false) => { const i = h('input', { type: 'checkbox', checked: !!on }); const l = h('label.c', null, i, label); l.input = i; return l; };
 const inp = (v = '', p = {}) => h('input', { value: v ?? '', autocomplete: 'off', ...p });
 const word = { admin: 'Admin', dispatcher: 'Dispatcher', unit: 'Unit' };
@@ -81,6 +82,14 @@ const pages = {
     return [head('Map', 'Everything here is stored on this server, so it works without internet once loaded.'), h('fieldset', null, h('legend', null, 'County'), h('div.row', { style: { alignItems: 'end' } }, field('State', st), field('County', co), field('Extra around the edge', pad)), h('div', null, parts), h('div', null, go), h('details', null, h('summary', null, 'Use my own files instead'), h('div.stack', { style: { paddingTop: '10px' } }, field('Address list from the county (.csv with house number, street, latitude and longitude)', send('addresses', '.csv')), field('Street map (.pmtiles)', send('basemap', '.pmtiles')), field('Satellite photos (.pmtiles)', send('basemap?kind=satellite', '.pmtiles')))), msg), tools, box,
       items.length ? table(['Name', 'Kind', 'Shape', 'Notes'], items, (i) => open(i), (i) => [chip(i.name, i.color), i.kind, i.shape, i.note]) : h('p.soft', null, 'Hospitals, stations, hydrants, districts and closures you add show up on every screen. Typing a place name as the address of a call puts the call at that spot.')];
   },
+  async Boxes() {
+    const [rows, units, types, info] = await Promise.all([api('admin/boxes'), api('admin/units'), api('admin/incident_types'), api('map')]), open = (b) => boxEditor(b, { rows, units, types, info });
+    const names = (ids) => ids.map((id) => units.find((u) => u.id === id)?.callsign).filter(Boolean).join(' '), box = h('div.map', { style: { height: '380px', border: '1px solid var(--line)' } });
+    if (rows.length) setTimeout(async () => { const m = await createMap(box, { info }); m.sync(true); const c = rows.filter((b) => b.active).flatMap((b) => b.covers); m.paint(c.flatMap((v) => shapesOf(v, '#f3b63f')), rows.filter((b) => b.active).flatMap((b) => { const at = b.covers.map(spotOf).find(Boolean); return at ? [{ name: b.name, color: '#f3b63f', at }] : []; })); fitTo(m, c); });
+    return [head('Boxes', "When a call's address is in a box, that box's units are picked for you as you dispatch it. Units that are busy or logged out are left off, and you're told which.", 'Add box', () => open()),
+      rows.length ? [box, table(['Box', 'Covers', 'Units', 'In use'], rows, open, (b) => [h('b', null, b.name), b.covers.map((v) => h('div', null, coverText(v))), b.plans.filter((p) => p.types.length || p.units.length).map((p) => h('div', null, p.types.length ? h('span.soft', null, `${p.types.join(', ')}: `) : b.plans.length > 1 && h('span.soft', null, 'All other types: '), names(p.units) || 'none')), b.active ? 'Yes' : 'No'])] : h('p.empty', null, 'No boxes yet. Add your first one.'),
+      h('p.soft', null, 'If a call is in more than one box, an exact address wins, then a street, then the smallest area.')];
+  },
   async Updates() {
     const line = h('p'), msg = h('p.say', { role: 'status' }), btn = h('button.main', { hidden: true, onclick: async () => { btn.disabled = true; try { await api('admin/update', {}); msg.textContent = 'Starting the update'; setTimeout(watch, 2000); } catch (e) { msg.textContent = e.message; btn.disabled = false; } } });
     const from = (await api('about')).version; let left = 100;
@@ -100,6 +109,60 @@ const pages = {
   },
 };
 
+// ---------- boxes ----------
+const coverText = (v) => (v.kind === 'area' ? 'Area on the map' : v.kind === 'address' ? v.text ?? v.address : `${v.name}, ${v.from == null || v.from === '' ? 'whole street' : `${v.from} to ${v.to}`}${v.zip ? ` (ZIP ${v.zip})` : ''}`);
+const shapesOf = (v, color) => (v.kind === 'area' ? [{ shape: 'area', coords: v.coords, color }] : v.kind === 'street' ? (v.lines ?? []).map((l) => ({ shape: 'line', coords: l, color })) : []);
+const pointsOf = (v) => (v.kind === 'area' ? v.coords : v.kind === 'street' ? (v.lines ?? []).flat() : v.lat != null ? [[v.lon, v.lat]] : []);
+const spotOf = (v) => { const p = pointsOf(v); return !p.length ? null : v.kind === 'street' ? p[Math.floor(p.length / 2)] : [0, 1].map((n) => p.reduce((a, x) => a + x[n], 0) / p.length); };
+const fitTo = (m, covers) => { const p = covers.flatMap(pointsOf); if (!p.length) return; const x = p.map((q) => q[0]), y = p.map((q) => q[1]), d = 0.004; m.fit([Math.min(...x) - d, Math.min(...y) - d, Math.max(...x) + d, Math.max(...y) + d]); };
+/** One box: what it covers, and which units it sends. It takes over the page, because the map needs the room. */
+function boxEditor(b, { rows, units, types, info }) {
+  const covers = structuredClone(b?.covers ?? []), plans = structuredClone(b?.plans ?? []); if (!plans.length || plans[0].types.length) plans.unshift({ types: [], units: [] });
+  const name = inp(b?.name, { placeholder: 'Box 12', required: true }), active = check('In use', b ? b.active : true), err = h('p.bad', { role: 'alert' }), list = h('div.stack', { style: { gap: '6px' } }), tools = h('div.stack', { style: { gap: '8px' } }), box = h('div.map', { style: { height: '440px', border: '1px solid var(--line)' } }), sends = h('div.stack');
+  let m = null, pts = null;
+  const paint = () => m?.paint([...rows.filter((r) => r.id !== b?.id && r.active).flatMap((r) => r.covers.flatMap((v) => shapesOf(v, '#8fa3ae'))), ...covers.flatMap((v) => shapesOf(v, '#f3b63f')), ...(pts?.length > 1 ? [{ shape: pts.length > 2 ? 'area' : 'line', coords: pts, color: '#ff8f86' }] : [])],
+    [...rows.filter((r) => r.id !== b?.id && r.active).flatMap((r) => { const at = r.covers.map(spotOf).find(Boolean); return at ? [{ name: r.name, color: '#8fa3ae', at }] : []; }), ...covers.filter((v) => v.kind === 'address' && v.lat != null).map((v) => ({ name: v.text ?? v.address, color: '#f3b63f', at: [v.lon, v.lat] })), ...(pts?.length === 1 ? [{ name: 'Start', color: '#ff8f86', at: pts[0] }] : [])]);
+  const draw = () => { fill(list, covers.length ? covers.map((v, i) => h('div.row', null, h('span.grow', null, coverText(v)), pointsOf(v).length > 0 && h('button', { type: 'button', onclick: () => fitTo(m, [v]) }, 'Show'), h('button', { type: 'button', onclick: () => { covers.splice(i, 1); draw(); } }, 'Remove'))) : h('p.soft', null, 'Nothing yet. Add an area, an address or a street. A box can have several.')); paint(); };
+  const add = (v) => { covers.push(v); idle(); draw(); };
+  const idle = () => { pts = null; m?.draw(null); fill(tools, h('div.row', null, h('button', { type: 'button', onclick: area }, 'Draw an area'), h('button', { type: 'button', onclick: address }, 'Add an address'), h('button', { type: 'button', onclick: street }, 'Add a street'))); paint(); };
+  const stop = () => h('button.plain', { type: 'button', onclick: idle }, 'Stop');
+  function area() {
+    if (!m) return; pts = [];
+    const steps = () => { fill(tools, h('div.row', null, h('span', null, `Click each corner on the map (${pts.length} so far).`), h('button.main', { type: 'button', disabled: pts.length < 3, onclick: () => add({ kind: 'area', coords: pts }) }, 'Finish area'), h('button', { type: 'button', disabled: !pts.length, onclick: () => { pts.pop(); steps(); } }, 'Undo corner'), stop())); paint(); };
+    m.draw((p) => { pts.push(p); steps(); }); steps();
+  }
+  function address() {
+    let at = null; const bad = h('p.bad', { role: 'alert' }), a = addressBox({ strict: info.checking, onMatch: (x) => { at = x; m?.go({ lon: x.lon, lat: x.lat }); } });
+    const go = async () => { const v = await a.value(); if (!v?.address) { bad.textContent = 'Pick a match, fix the address, or unverify it with a reason.'; return; } add({ kind: 'address', ...v, ...(at && !v.unverify && { lat: at.lat, lon: at.lon }) }); };
+    a.input.addEventListener('input', () => { at = null; }); a.input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } }); a.input.required = false;
+    fill(tools, a.el, bad, h('div.row', null, h('button.main', { type: 'button', onclick: go }, 'Add address'), stop())); a.input.focus();
+  }
+  function street() {
+    const f = { name: inp('', { placeholder: 'Oak St' }), from: inp('', { inputMode: 'numeric', placeholder: '100' }), to: inp('', { inputMode: 'numeric', placeholder: '400' }) }, zip = h('div', { hidden: true }), said = h('p.soft', { role: 'status' }); let pickZip = null, lines = [], turn = 0, ready = Promise.resolve(true), exact = null;
+    const look = () => { const mine = ++turn, text = f.name.value.trim(); zip.hidden = true; pickZip = null; lines = []; exact = null; if (!text) { said.textContent = ''; ready = Promise.resolve(true); return; }
+      ready = api(`admin/street?name=${encodeURIComponent(text)}`).then((r) => { if (mine !== turn) return false;
+        if (!r.listed) { said.textContent = "The county's streets aren't loaded, so this can't be checked."; return true; }
+        if (!r.names.length) { said.textContent = `${text} isn't in the address list.`; return false; }
+        const zips = [...new Set(r.names.flatMap((x) => x.zips))].sort(), lo = r.names.map((x) => x.from).filter((x) => x != null), hi = r.names.map((x) => x.to).filter((x) => x != null); lines = r.names.flatMap((x) => x.lines); if (r.names.length === 1) exact = r.names[0].name;
+        said.textContent = `Found ${r.names.map((x) => x.name).join(', ')}${lo.length ? `, house numbers ${Math.min(...lo)} to ${Math.max(...hi)}` : ''}.`;
+        if (zips.length > 1) { pickZip = select({}, [['', 'Every ZIP'], ...zips.map((z) => [z, z])]); fill(zip, field('ZIP. This street name is in more than one, so pick one if they are different streets', pickZip)); zip.hidden = false; } return true; }).catch((e) => { said.textContent = e.message; return false; }); };
+    f.name.addEventListener('change', look);
+    const go = async () => { if (!f.name.value.trim()) { said.textContent = 'Type the street name.'; return; } if (!(await ready)) return; const [a, z] = [f.from.value.trim(), f.to.value.trim()]; if (!!a !== !!z || [a, z].some((x) => x && !/^\d+$/.test(x)) || Number(a) > Number(z)) { said.textContent = 'Give the first and last house number, lowest first, or leave both blank for the whole street.'; return; }
+      add({ kind: 'street', name: exact ?? f.name.value.trim(), from: a, to: z, zip: pickZip?.value ?? '', lines }); };
+    for (const e of Object.values(f)) e.addEventListener('keydown', (k) => { if (k.key === 'Enter') { k.preventDefault(); if (e === f.name) look(); go(); } });
+    fill(tools, h('div.row', { style: { alignItems: 'end' } }, h('div.grow', null, field('Street', f.name)), h('div', { style: { width: '110px' } }, field('From number', f.from)), h('div', { style: { width: '110px' } }, field('To number', f.to))), said, zip, h('div.row', null, h('button.main', { type: 'button', onclick: go }, 'Add street'), stop())); f.name.focus();
+  }
+  const drawPlans = () => fill(sends, plans.map((p, i) => h('fieldset', null, h('legend', null, i ? 'For these types' : plans.length > 1 ? 'For all other types' : 'For every call'),
+    i > 0 && h('div.row', null, p.types.map((t) => h('button', { type: 'button', title: 'Take this type out', 'aria-label': `Take out ${t}`, onclick: () => { p.types = p.types.filter((x) => x !== t); drawPlans(); } }, `${t} ×`)), select({ 'aria-label': 'Add an incident type', style: { width: 'auto' }, onchange: (e) => { p.types.push(e.target.value); drawPlans(); } }, [['', 'Add an incident type'], ...types.filter((t) => !plans.some((x) => x.types.includes(t.code))).map((t) => [t.code, `${t.code}  ${t.label}`])]), h('span.grow'), h('button', { type: 'button', onclick: () => { plans.splice(i, 1); drawPlans(); } }, 'Remove list')),
+    units.length ? h('div', null, units.filter((u) => u.active || p.units.includes(u.id)).map((u) => { const k = check(u.callsign, p.units.includes(u.id)); k.input.onchange = () => { p.units = k.input.checked ? [...p.units, u.id] : p.units.filter((x) => x !== u.id); }; return k; })) : h('p.soft', null, 'Add units first, under Units.'))),
+    h('div', null, h('button', { type: 'button', onclick: () => { plans.push({ types: [], units: [] }); drawPlans(); } }, 'Different units for some incident types')));
+  const attempt = async (f) => { try { err.textContent = ''; await f(); show(); } catch (e) { err.textContent = e.message; } };
+  const save = () => { if (pts || $('input', tools)?.value.trim()) throw new Error('Finish or stop what you are adding first.'); return put('boxes', b, 'id', { name: name.value, active: active.input.checked, covers: covers.map(({ lines, ...v }) => v), plans }); };
+  fill($('#page'), h('form.stack', { onsubmit: (e) => { e.preventDefault(); attempt(async () => save()); } }, h('div.row', null, h('h1.grow', null, b ? `Edit ${b.name}` : 'Add box'), h('button.plain', { type: 'button', onclick: show }, 'Cancel')), h('div.row', { style: { alignItems: 'end' } }, h('div.grow', null, field('Name', name)), active),
+    h('fieldset', null, h('legend', null, 'What it covers'), list, tools, box), h('h2', null, 'Units to pick'), sends, err, h('div.row', null, h('button.main', null, 'Save box'), b && h('button', { type: 'button', onclick: (e) => { if (e.target.dataset.sure) attempt(del('boxes', b, 'id')); else { e.target.dataset.sure = 1; e.target.textContent = 'Delete for good?'; } } }, 'Delete'))));
+  $('#page').scrollTop = 0; idle(); draw(); drawPlans(); if (!b) name.focus();
+  createMap(box, { info }).then((x) => { m = x; m.sync(true); fitTo(m, covers); paint(); }).catch((e) => fill(box, h('p.empty', null, `The map can't be shown on this computer: ${e.message}`)));
+}
 const PRESETS = [['unit', 'unit', 'Unit'], ['units', 'units', 'Units (one or more)'], ['call', 'call', 'Call number'], ['target', 'target', 'Unit or call number'], ['type', 'type', 'Incident type'], ['address', 'text', 'Address'], ['cross_street', 'text', 'Cross street'], ['caller', 'text', 'Caller'], ['phone', 'text', 'Phone'], ['priority', 'priority', 'Priority'], ['notes', 'text', 'Notes'], ['disposition', 'dispo', 'Dispo (from the list)'], ['comment', 'text', 'Comment'], ['reason', 'text', 'Reason'], ['destination', 'text', 'Destination'], ['mileage', 'number', 'Mileage'], ['+text', 'text', 'Something else (words)'], ['+number', 'number', 'Something else (a number)']];
 const STEPS = [['set_status', 'Change the unit to'], ['preempt', 'Take the units off their call, keeping it open'], ['clear_unit', 'Clear the unit with a dispo'], ['set_dest', 'Transport the unit to'], ['end_transport', 'End the transport'], ['log', 'Write on the call'], ['assign', 'Put the units on the call as'], ['set_field', 'Change the call\'s'], ['close_call', 'Close the call'], ['reopen_call', 'Reopen the call'], ['create_call', 'Create a call (a unit creating it becomes)'], ['open_call', 'Open the call on screen'], ['search_calls', 'Search old and open calls'], ['print_call', 'Print the call'], ['unverify', 'Let an unverified address through'], ['change_call', 'Change what was filled in on the call'], ['unit_login', 'Log the units in'], ['unit_logout', 'Log the units out']];
 /** The short form for the common case: one command that sends a unit to one hospital. It makes an ordinary command that can be edited later. */

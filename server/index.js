@@ -8,6 +8,7 @@ import { run, findCall, logIn, formatOf, Say } from './engine.js';
 import * as admin from './admin.js';
 import * as maps from './maps.js';
 import * as addresses from './addresses.js';
+import { addBoxes, streetInfo } from './boxes.js';
 import { search } from './search.js';
 import * as updates from './updates.js';
 
@@ -55,7 +56,7 @@ const asWho = (me, wanted) => {
 async function state(me, as) {
   const dispos = await q('SELECT code, label FROM dispositions WHERE active ORDER BY code');
   const [units, calls, links, statuses, types, commands, settings] = await Promise.all([
-    q(`SELECT u.id,u.callsign,u.kind,u.status,u.status_at,u.lat,u.lon,u.loc_at,u.on_duty,u.status_note, EXISTS (SELECT 1 FROM sessions s WHERE s.unit_id=u.id) AS signed, EXISTS (SELECT 1 FROM sessions s WHERE s.unit_id=u.id AND s.seen_at > now() - interval '2 minutes') AS linked, COALESCE(u.loc_at > now() - interval '5 minutes', false) AS gps, (SELECT string_agg(DISTINCT x.name, ', ') FROM sessions s JOIN users x ON x.id=s.user_id WHERE s.unit_id=u.id) AS crew, d.dest, d.dest_address, d.dest_lat, d.dest_lon FROM units u LEFT JOIN call_units d ON d.unit_id=u.id AND d.cleared_at IS NULL WHERE active AND (on_duty OR $1)  ORDER BY sort, callsign`, [as === 'dispatcher']),
+    q(`SELECT u.id,u.callsign,u.kind,u.status,u.status_at,u.lat,u.lon,u.loc_at,u.on_duty,u.status_note,u.log_off, EXISTS (SELECT 1 FROM sessions s WHERE s.unit_id=u.id) AS signed, EXISTS (SELECT 1 FROM sessions s WHERE s.unit_id=u.id AND s.seen_at > now() - interval '2 minutes') AS linked, COALESCE(u.loc_at > now() - interval '5 minutes', false) AS gps, (SELECT string_agg(DISTINCT x.name, ', ') FROM sessions s JOIN users x ON x.id=s.user_id WHERE s.unit_id=u.id) AS crew, d.dest, d.dest_address, d.dest_lat, d.dest_lon FROM units u LEFT JOIN call_units d ON d.unit_id=u.id AND d.cleared_at IS NULL WHERE active AND (on_duty OR $1)  ORDER BY sort, callsign`, [as === 'dispatcher']),
     q(`SELECT c.*, EXISTS (SELECT 1 FROM call_units cu WHERE cu.call_id=c.id AND cu.cleared_at IS NOT NULL) AS worked FROM calls c WHERE status<>'closed' ORDER BY priority, created_at`),
     q(`SELECT cu.call_id, cu.unit_id FROM call_units cu WHERE cleared_at IS NULL`),
     q('SELECT * FROM statuses ORDER BY sort'), q('SELECT * FROM incident_types ORDER BY code'),
@@ -65,6 +66,7 @@ async function state(me, as) {
     c.units = links.filter((l) => l.call_id === c.id).map((l) => l.unit_id);
     if (as === 'unit' && !c.units.includes(me.unit_id)) { delete c.caller; delete c.phone; for (const k of ['caller_address', 'anonymous', 'contact', 'source']) delete c.details[k]; }   // callback details only go to units on the call
   }
+  if (as === 'dispatcher') await addBoxes(calls);
   const mine = as === 'unit' ? await q(`SELECT u.id, u.callsign, u.kind, (SELECT string_agg(DISTINCT x.name, ', ') FROM sessions s JOIN users x ON x.id=s.user_id WHERE s.unit_id=u.id AND s.user_id<>$1 AND s.seen_at > now() - interval '2 minutes') AS crew FROM unit_access a JOIN units u ON u.id=a.unit_id WHERE a.user_id=$1 AND u.active ORDER BY u.sort, u.callsign`, [me.id]) : undefined;
   const rest = await mapInfo(settings);
   const waiting = as === 'unit' && !me.unit_id;           // nothing is shown until a unit is chosen
@@ -145,8 +147,9 @@ async function api(req, res, url) {
       return {};
     }
   }
+  if (b === 'street' && m === 'GET') return streetInfo(p.get('name') ?? '');
   if (b && admin.isTable(b)) {
-    const key = c === undefined ? null : ['units', 'map_items', 'commands'].includes(b) ? Number(c) : decodeURIComponent(c);
+    const key = c === undefined ? null : ['units', 'map_items', 'commands', 'boxes'].includes(b) ? Number(c) : decodeURIComponent(c);
     if (m === 'GET') return admin.list(b);
     const gone = m === 'DELETE' || (m === 'POST' && d === 'delete'); if (gone && key == null) throw new Deny(404, 'Not found.');
     const r = gone ? await admin.remove(b, key) : m === 'POST' ? await admin.save(b, key, await body(req)) : null;

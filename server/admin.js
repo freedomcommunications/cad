@@ -1,5 +1,6 @@
 import { q, one, tx, hashPassword, getSettings } from './db.js';
 import { Say, FIELD_TYPES, ACTIONS } from './engine.js';
+import * as boxes from './boxes.js';
 
 const need = (v, what) => { const s = String(v ?? '').trim(); if (!s) throw new Say(`${what} is needed.`); return s.slice(0, 500); };
 const code = (v, what) => { const s = need(v, what).toUpperCase(); if (!/^[A-Z0-9-]{1,16}$/.test(s)) throw new Say(`${what} can only use letters, numbers and dashes, with no spaces.`); return s; };
@@ -18,6 +19,7 @@ const tables = {
     if (min === undefined || !(b.shape === 'point' ? pt(b.coords) : Array.isArray(b.coords) && b.coords.length >= min && b.coords.length < 5000 && b.coords.every(pt))) throw new Say('Draw it on the map first.');
     return { name: need(b.name, 'Name'), kind: String(b.kind || 'place').slice(0, 40), shape: b.shape, coords: JSON.stringify(b.coords), color: color(b.color), note: String(b.note ?? '').slice(0, 1000), updated_at: new Date() };
   } },
+  boxes: { key: 'id', order: 'name', shape: (b, id) => boxes.shape(b, id) },
   commands: { key: 'id', order: 'sort, code', shape: async (b) => {
     const c = code(b.code, 'Command').replace(/-/g, '');
     const aliases = [...new Set((b.aliases ?? []).map((a) => String(a).trim().toUpperCase()).filter((a) => /^[A-Z0-9]+$/.test(a) && a !== c))];
@@ -89,7 +91,7 @@ export async function list(t) { return q(`SELECT * FROM ${t} ORDER BY ${tables[t
 
 async function saveRow(t, key, body) {
   const T = tables[t];
-  const row = await T.shape({ ...body, ...(t === 'commands' && { id: key }) });
+  const row = await T.shape({ ...body, ...(t === 'commands' && { id: key }) }, key);
   const cols = Object.keys(row), vals = Object.values(row);
   try {
     if (key == null) {
@@ -104,13 +106,14 @@ async function saveRow(t, key, body) {
         return r;
       });
     }
+    if (t === 'incident_types' && row.code !== key) return await tx(async (c) => { const r = await one(`UPDATE incident_types SET ${cols.map((k, i) => `${k}=$${i + 1}`)} WHERE code=$${cols.length + 1} RETURNING *`, [...vals, key], c); await boxes.retype(key, row.code, c); return r; });
     return await one(`UPDATE ${t} SET ${cols.map((k, i) => `${k}=$${i + 1}`)} WHERE ${T.key}=$${cols.length + 1} RETURNING *`, [...vals, key]);
   } catch (e) { if (e.code === '23505') throw new Say('That code or name is already used.'); throw e; }
 }
 
 export async function remove(t, key) {
   if (t === 'statuses') { const u = (await q('SELECT code, actions FROM commands')).filter((m) => m.actions.some((a) => a.status === key)); if (u.length) throw new Say(`The ${u.map((m) => m.code).join(', ')} command uses this status. Change that first.`); }
-  try { await q(`DELETE FROM ${t} WHERE ${tables[t].key}=$1`, [key]); } catch (e) {
+  try { await tx(async (c) => { await q(`DELETE FROM ${t} WHERE ${tables[t].key}=$1`, [key], c); if (t === 'incident_types') await boxes.retype(key, null, c); }); } catch (e) {
     if (e.code === '23503') throw new Say("This is used by past calls or units, so it can't be deleted. Turn it off instead.");
     throw e;
   }

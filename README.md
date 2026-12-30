@@ -25,7 +25,8 @@ Push your changes, then push a tag like `v1.0.1`. GitHub tests it, builds it and
 1. **Admin, Map:** choose your state and county, then Download county. This gets the street map, satellite photos and address list.
 2. **Admin, Units:** add your units.
 3. **Admin, Users:** add logins and choose roles. Then approve people for each unit, here or under **Units**. After signing in, crews are asked which unit they're on and only see the ones they're approved for.
-4. **Dispatch:** units start logged out. Log one in with `L M1`, or have its crew sign on.
+4. **Admin, Boxes** (optional): choose which units get picked for an area, an address or a street.
+5. **Dispatch:** units start logged out. Log one in with `L M1`, or have its crew sign on.
 
 ## Commands it starts with
 
@@ -43,20 +44,22 @@ Change any of these, or add your own, under Admin, Commands. Units leave out the
 | **Clear** button, or `CLR TRN` | For crews: clears their unit with a dispo. The call closes when the last unit clears |
 | `P M1` | Preempt: takes a unit off its call. The call stays open, and goes back to Pending dispatch if no units are left |
 | `L M1` | Log a unit in. It shows in the list, available |
-| `LO M1` | Log a unit out. If its crew is signed on, send it twice to force them out |
+| `LO M1` | Log a unit out. If its crew is signed on, send it twice to force them out. If the unit is on a call, it's set to log off when it clears or is preempted. `L M1` cancels that |
 | `UAD M1 fuel` | Unable to dispatch, moves the unit to the Busy list. `L M1` brings it back |
 | `OOS M1 repair` | Out of service |
 | `M .12 gate code 44` or `M EMA1 gate code 44` | Add a note to call 12, or to the call EMA1 is on. `N` works too |
 | `CHG .12` or `CHG EMA1` | Change a call. Boxes open with what's there now: address, type, priority and the rest. One line works too: `CHG .12 50 Birch Rd, MVA, 1` |
 | `UV .12 Out of county` | Unverify an address, so the call can be dispatched anyway |
-| `C .12 TRN went by EMA1` or `C M1 TRN` | Close a call and clear every unit on it, with a dispo and an optional comment. Set up dispos under Admin, Dispositions |
+| `C M1 TRN` | Clear M1 off its call with a dispo and an optional comment. Other units stay on, and the call closes when the last one clears. Name several with `C M1 E1 TRN` |
+| `C .12 TRN went by EMA1` | Close call 12 and clear every unit on it. Set up dispos under Admin, Dispositions |
 | `RO .12` | Reopen a closed call. It goes to Pending calls, marked Reopened |
 | `IHQ .12` | Pull up a call by number, open or closed |
 | `IHQ 12 Oak St` | Find every call at an address |
 | `UHQ EMA1` | Find every call a unit was on |
 | `PR .12` | Print a call |
 
-Double-click a call and `D .12` is typed for you, along with any units you've picked. Press Enter to send it.
+Double-click a call and it opens in a window, with `D .12` typed for you along with its box's units or any you've picked. Press Enter to send it.
+**Boxes:** set these up under Admin, Boxes. A box covers any mix of areas drawn on the map, exact addresses and streets (all of one, or a range of house numbers), and lists the units to pick. It can pick different units for some incident types. Double-click a waiting call in a box, press Dispatch, or type `D .12` and Enter, and its units go on the command line. Nothing is sent until you press Enter. Units that are busy or logged out are left off, and you're told which. If you pick units yourself first, yours are used. When boxes overlap, an exact address wins, then a street, then the smallest area.
 Put a dot before the call number to be exact. If a call is selected, you can leave its number out.
 Add dates to `IHQ` or `UHQ` to narrow them: `IHQ 12 Oak St from 12/1 to 12/15`, `UHQ EMA1 12/15` for one day, `UHQ EMA1 from 12/1` for everything since. Leave the year off for the most recent one. `today` and `yesterday` work too.
 `IHQ` and `UHQ` open in a message window you can move and resize, so the call you're working stays put. Esc closes it.

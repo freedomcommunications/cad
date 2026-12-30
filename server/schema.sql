@@ -49,6 +49,9 @@ CREATE TABLE IF NOT EXISTS commands (
   id serial PRIMARY KEY, code text NOT NULL UNIQUE CHECK (code ~ '^[A-Z0-9]+$'), label text NOT NULL, aliases text[] NOT NULL DEFAULT '{}',
   roles text[] NOT NULL DEFAULT '{dispatcher}', fields jsonb NOT NULL DEFAULT '[]', actions jsonb NOT NULL DEFAULT '[]',
   button boolean NOT NULL DEFAULT true, color text NOT NULL DEFAULT '#3d5468', sort int NOT NULL DEFAULT 100, active boolean NOT NULL DEFAULT true);
+-- Which units to pick for a call. covers: areas, addresses and streets. plans: units by incident type; the one with no types is for every other call.
+CREATE TABLE IF NOT EXISTS boxes (
+  id serial PRIMARY KEY, name text NOT NULL UNIQUE, covers jsonb NOT NULL, plans jsonb NOT NULL, active boolean NOT NULL DEFAULT true);
 CREATE TABLE IF NOT EXISTS map_items (
   id serial PRIMARY KEY, name text NOT NULL, kind text NOT NULL DEFAULT 'place', shape text NOT NULL CHECK (shape IN ('point','line','area')),
   coords jsonb NOT NULL, color text NOT NULL DEFAULT '#2f7fc1', note text NOT NULL DEFAULT '', updated_at timestamptz NOT NULL DEFAULT now());
@@ -70,6 +73,7 @@ ALTER TABLE calls ADD COLUMN IF NOT EXISTS unverified_reason text NOT NULL DEFAU
 -- Units log in and out of service. A logged-out unit is hidden from the lists and can't be dispatched.
 ALTER TABLE units ADD COLUMN IF NOT EXISTS on_duty boolean NOT NULL DEFAULT true;
 ALTER TABLE units ADD COLUMN IF NOT EXISTS status_note text NOT NULL DEFAULT '';
+ALTER TABLE units ADD COLUMN IF NOT EXISTS log_off boolean NOT NULL DEFAULT false;       -- set by LO while on a call: log the unit out as soon as it clears
 ALTER TABLE statuses ADD COLUMN IF NOT EXISTS free_only boolean NOT NULL DEFAULT false;   -- can't be used while on a call
 -- How a call ended. Admins edit this list.
 CREATE TABLE IF NOT EXISTS dispositions (code text PRIMARY KEY CHECK (code ~ '^[A-Z0-9-]+$'), label text NOT NULL, active boolean NOT NULL DEFAULT true);

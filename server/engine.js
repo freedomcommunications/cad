@@ -17,7 +17,7 @@ export const formatOf = (cmd, isUnit) => [cmd.code, ...cmd.fields
 
 /** Puts a unit in service and available. Used by L, and when a crew signs on from the website. */
 export async function logIn(unitId, c) {
-  await q(`UPDATE units SET on_duty=true, status=COALESCE((SELECT code FROM statuses WHERE available ORDER BY sort LIMIT 1), status), status_at=now(), status_note='' WHERE id=$1 AND NOT on_duty`, [unitId], c);
+  await q(`UPDATE units SET on_duty=true, log_off=false, status=COALESCE((SELECT code FROM statuses WHERE available ORDER BY sort LIMIT 1), status), status_at=now(), status_note='' WHERE id=$1 AND NOT on_duty`, [unitId], c);
 }
 export async function findCall(token, c, openOnly = false) {
   const t = String(token).replace(/^[#.]/, '');
@@ -30,6 +30,7 @@ export async function findCall(token, c, openOnly = false) {
 // Searching the history has to find units that have since been retired; everything else only works on units in use.
 const looksUp = (cmd) => cmd.actions.length > 0 && cmd.actions.every((a) => a.do === 'search_calls');
 
+const closing = (cmd) => cmd.actions.some((a) => a.do === 'close_call');
 const changes = (cmd) => cmd.actions.some((a) => a.do === 'change_call');
 /** "CHG .12 50 Birch Rd, MVA, 1": after the call or unit, each part is a type if it's a type code, a priority if it's 1 to 9, and otherwise the address. */
 async function parseChange(line, cmd, ctx, c) {
@@ -61,7 +62,11 @@ async function parse(line, cmd, ctx, c) {
       const list = [];
       while (peek() && units.has(peek().toUpperCase())) list.push(eat(peek()).toUpperCase());
       if (list.length) args[f.key] = list;
-    } else if (f.type === 'target' && t && units.has(t.toUpperCase())) args[f.key] = eat(t).toUpperCase();
+    } else if (f.type === 'target' && t && units.has(t.toUpperCase())) {
+      const list = [eat(t).toUpperCase()];
+      if (closing(cmd)) while (peek() && units.has(peek().toUpperCase())) list.push(eat(peek()).toUpperCase());   // "C EMA1 EMA2 TRN"
+      args[f.key] = list.join(' ');
+    }
     else if (f.type === 'call' || f.type === 'target') {
       if (!t) continue;
       const context = ctx.callId;
@@ -162,7 +167,8 @@ async function execute(ctx, input, c) {
   if (looksUp(cmd) && !input.line) for (const [k] of cmd.fields.some((f) => f.key === 'unit') ? UNIT_BOXES : CALL_BOXES) { const x = String(raw[k] ?? '').trim().slice(0, 300); if (x && k !== 'from' && k !== 'to') { extra[k] = x; if (k !== 'address' && k !== 'unit') boxed = true; } }
 
   // Turn what was typed into real units, calls and types.
-  const v = {}; let aimed = null;                     // aimed: the unit named in "M EMA1 ..."
+  const v = {}; let aimed = null, leaving = [];        // leaving: every unit named in "C EMA1 EMA2 TRN"
+                     // aimed: the unit named in "M EMA1 ..."
   const fmt = () => `Format: ${formatOf(cmd, isUnit)}`;
   for (const f of cmd.fields) {
     let x = raw[f.key];
@@ -181,6 +187,11 @@ async function execute(ctx, input, c) {
     } else if (f.type === 'target') {
       // Notes can go on any open call, named by its number or by a unit that's on it. With neither, it's your own or the selected call.
       const given = x;
+      if (x && closing(cmd)) {
+        const names = [...new Set(String(x).toUpperCase().split(/[\s,]+/).filter(Boolean))], found = [];
+        for (const n of names) { const u = await one('SELECT * FROM units WHERE callsign=$1 AND active', [n], c); if (u) found.push(u); else if (names.length > 1) throw new Say(`There's no unit called ${n}.`); }
+        leaving = found; if (found.length) x = found[0].callsign;
+      }
       aimed = x ? await one('SELECT * FROM units WHERE callsign=$1 AND active', [String(x).toUpperCase()], c) : null;
       if (aimed) { x = await one('SELECT k.* FROM call_units cu JOIN calls k ON k.id=cu.call_id WHERE cu.unit_id=$1 AND cu.cleared_at IS NULL', [aimed.id], c); if (!x) throw new Say(`${aimed.callsign} isn't on a call.`); }
       else x = x ? await findCall(x, c) : ctx.callId ? await one('SELECT * FROM calls WHERE id=$1', [ctx.callId], c) : undefined;
@@ -222,6 +233,13 @@ async function execute(ctx, input, c) {
   const listed = await loaded(c), strict = listed && settings.require_verify !== false;
   const REASON = 'Unverified address let through';
 
+  // Units that came off their call in this command, cleared or preempted. Any set to log off are logged out at the end.
+  const cleared = [];
+  async function logOut(u) {
+    const off = await one('SELECT code FROM statuses WHERE NOT available AND NOT needs_call ORDER BY sort DESC LIMIT 1', [], c) ?? { code: u.status };
+    await q(`UPDATE units SET on_duty=false, log_off=false, status=$2, status_at=$3, status_note='' WHERE id=$1`, [u.id, off.code, at], c);
+    const n = (await c.query('UPDATE sessions SET unit_id=NULL WHERE unit_id=$1', [u.id])).rowCount; warned.delete(`${ctx.user.id}|${u.id}`); lines.push(`${u.callsign} logged out${n ? ', crew signed off' : ''}`);
+  }
   const crewOf = async (u) => q('SELECT DISTINCT x.username, x.name FROM sessions s JOIN users x ON x.id=s.user_id WHERE s.unit_id=$1 ORDER BY 1', [u.id], c);
   const attach = async (k, u) => q('INSERT INTO call_units (call_id,unit_id,assigned_at,assigned_by,grp,vehicle,radio,crew) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [k.id, u.id, at, ctx.user.id, u.grp, u.vehicle, u.radio, JSON.stringify(await crewOf(u))], c);
 
@@ -246,6 +264,7 @@ async function execute(ctx, input, c) {
         else { await q(`UPDATE calls SET status='pending' WHERE id=$1`, [k.id], c); lines.push(`Call ${k.short} is back in Pending dispatch`); }
       }
     }
+    if (cu && s.clears_call) cleared.push([u.id, cu.call_id]);
     lines.unshift(`${u.callsign} ${s.label.toLowerCase()}`);
   }
 
@@ -391,11 +410,21 @@ async function execute(ctx, input, c) {
       }
       needOpen(call);
       const free = await one('SELECT * FROM statuses WHERE available AND clears_call ORDER BY sort LIMIT 1', [], c);
+      // Naming units clears only those. The call stays open for the rest, and closes with the last one. A call number clears everyone.
+      if (leaving.length) {
+        if (!free) throw new Say('No status is marked as both available and clears the call. Fix it on the admin page.');
+        for (const u of leaving) { const cu = await current(u); if (cu?.call_id !== call.id) throw new Say(cu ? `${u.callsign} is on call ${cu.short}, not call ${call.short}. Clear them separately.` : `${u.callsign} isn't on a call.`); }
+        if (v.comment) await write(call.id, leaving[0].id, v.comment);
+        for (const u of leaving) { await setStatus(u, free, v.disposition, { as: 'Cleared', finish: true }); await q(`UPDATE units SET status_note='' WHERE id=$1`, [u.id], c); }
+        const still = await q('SELECT u.callsign FROM call_units cu JOIN units u ON u.id=cu.unit_id WHERE cu.call_id=$1 AND cu.cleared_at IS NULL ORDER BY cu.assigned_at, cu.id', [call.id], c);
+        if (still.length) lines.push(`call ${call.short} stays open with ${still.map((x) => x.callsign).join(' and ')}`);
+        continue;
+      }
       for (const u of await q('SELECT u.* FROM units u JOIN call_units cu ON cu.unit_id=u.id WHERE cu.call_id=$1 AND cu.cleared_at IS NULL', [call.id], c)) {
         if (!free) throw new Say('No status is marked as both available and clears the call. Fix it on the admin page.');
         await q(`UPDATE units SET status=$2, status_at=$3, status_note='' WHERE id=$1`, [u.id, free.code, at], c);
         await q('UPDATE call_units SET cleared_at=$2, times=jsonb_build_object($3::text,$4::text)||times WHERE unit_id=$1 AND cleared_at IS NULL', [u.id, at, free.code, at.toISOString()], c);
-        await write(call.id, u.id, free.label);
+        await write(call.id, u.id, free.label); cleared.push([u.id, call.id]);
       }
       if (v.comment) await write(call.id, null, v.comment);
       await close(call, v.disposition); lines.push(`Call ${call.short} closed`);
@@ -420,7 +449,9 @@ async function execute(ctx, input, c) {
       if (!units.length) throw new Say(`Which unit? ${fmt()}`);
       for (const u of units) {
         if (u.on_duty) {                                // already in: L brings a busy unit back
-          const cu = await current(u); if (cu) throw new Say(`${u.callsign} is on call ${cu.short}.`);
+          const cu = await current(u);
+          if (u.log_off && !isUnit) { await q('UPDATE units SET log_off=false WHERE id=$1', [u.id], c); if (cu) await write(cu.call_id, u.id, 'No longer set to log off after this call'); lines.push(`${u.callsign} stays logged in ${cu ? `after call ${cu.short}` : ''}`.trim()); continue; }
+          if (cu) throw new Say(`${u.callsign} is on call ${cu.short}.`);
           if ((await status(u.status)).available) throw new Say(`${u.callsign} is already logged in and available.`);
           await setStatus(u, await one('SELECT * FROM statuses WHERE available ORDER BY sort LIMIT 1', [], c)); continue;
         }
@@ -428,18 +459,19 @@ async function execute(ctx, input, c) {
       }
     } else if (a.do === 'unit_logout') {
       if (!units.length) throw new Say(`Which unit? ${fmt()}`);
-      const ask = [];
+      const ask = [], later = new Map();
       for (const u of units) {
         if (!u.on_duty) throw new Say(`${u.callsign} is already logged out.`);
-        const cu = await current(u); if (cu) throw new Say(`${u.callsign} is on call ${cu.short}. Preempt it first with P ${u.callsign}.`);
+        const cu = await current(u);
+        if (cu) { if (u.log_off) throw new Say(`${u.callsign} is already set to log off when it clears call ${cu.short}. L ${u.callsign} cancels that.`); later.set(u.id, cu); continue; }
         const crew = (await q('SELECT DISTINCT x.name FROM sessions s JOIN users x ON x.id=s.user_id WHERE s.unit_id=$1 ORDER BY 1', [u.id], c)).map((x) => x.name), key = `${ctx.user.id}|${u.id}`, since = Date.now() - (warned.get(key) ?? 0);
         if (crew.length && (since > FORCE_WITHIN || since < TOO_FAST)) { if (since > FORCE_WITHIN) warned.set(key, Date.now()); ask.push(`${u.callsign} is signed on (${crew.join(', ')})`); }
       }
       if (ask.length) throw new Say(`${ask.join(' and ')}. Send LO again to force ${ask.length > 1 ? 'them' : 'it'} out.`);
       for (const u of units) {
-        const off = await one('SELECT code FROM statuses WHERE NOT available AND NOT needs_call ORDER BY sort DESC LIMIT 1', [], c) ?? { code: u.status };
-        await q(`UPDATE units SET on_duty=false, status=$2, status_at=$3, status_note='' WHERE id=$1`, [u.id, off.code, at], c);
-        const n = (await c.query('UPDATE sessions SET unit_id=NULL WHERE unit_id=$1', [u.id])).rowCount; warned.delete(`${ctx.user.id}|${u.id}`); lines.push(`${u.callsign} logged out${n ? ', crew signed off' : ''}`);
+        const cu = later.get(u.id); if (!cu) { await logOut(u); continue; }
+        await q('UPDATE units SET log_off=true WHERE id=$1', [u.id], c); await write(cu.call_id, u.id, 'Set to log off after this call');
+        lines.push(`${u.callsign} will log off when it clears call ${cu.short}`);
       }
     } else if (a.do === 'unverify') {
       needOpen(call); const why = v.reason || v.note; if (!why) throw new Say(`Give a reason. ${fmt()}`);
@@ -447,6 +479,10 @@ async function execute(ctx, input, c) {
       await write(call.id, null, `${REASON}: ${why}`); lines.push(`Call ${call.short} can be dispatched unverified`);
     } else if (a.do === 'print_call') { if (!call) throw new Say(`Which call? ${fmt()}`); printCall = call.id; lines.push(`Printing call ${call.short}`); }
     else if (a.do === 'open_call') { if (!call) throw new Say(`Which call? ${fmt()}`); openCall = call.id; }
+  }
+  for (const [id, callId] of cleared) {
+    const u = await one('SELECT * FROM units WHERE id=$1 AND log_off AND on_duty', [id], c); if (!u || await current(u)) continue;
+    await logOut(u); await write(callId, u.id, 'Logged off');
   }
   return { message: [...new Set(lines)].join(', ') || cmd.label, openCall, printCall, search, ...fixing };
 }

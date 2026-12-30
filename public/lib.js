@@ -101,7 +101,7 @@ export function helpDialog(cmds) {
 }
 /** The command line: Enter runs, up and down step through what you typed before.
  *  Typing a command and pressing Tab opens a box for each blank. Tab moves between them, Enter sends, Esc goes back. */
-export function commandLine(form, { run, commands, state, start }) {
+export function commandLine(form, { run, commands, state, start, unitsFor }) {
   const input = $('input', form), hint = $('.hint', form); let past = [], at = 0, open = null;
   const find = () => commands().find((x) => [x.code, ...x.aliases].includes(input.value.trim().split(/[\s.]+/)[0].toUpperCase()));
   const close = () => { if (!open) return; open.box.remove(); open = null; input.hidden = hint.hidden = false; input.value = ''; hint.textContent = ''; };
@@ -127,6 +127,8 @@ export function commandLine(form, { run, commands, state, start }) {
       };
       get('target').addEventListener('change', load); load();
     }
+    const cb = boxes.find((b) => b[0].type === 'call')?.[1], ub = boxes.find((b) => b[0].type === 'units')?.[1];
+    if (cb && ub && unitsFor) { let auto = ''; const sync = () => { if (ub.value.trim() !== auto) return; ub.value = auto = unitsFor(cmd, cb.value) ?? ''; }; cb.addEventListener('change', sync); sync(); }
     boxes[0][1].addEventListener('keydown', (e) => { if (e.key === 'Tab' && e.shiftKey) { e.preventDefault(); close(); input.value = cmd.code; input.focus(); } });
     input.hidden = hint.hidden = true; input.after(open.box); const first = looks ? boxes[0] : edits ? boxes[boxes[0][1].value ? 1 : 0] : boxes.find((b) => !b[1].value) ?? boxes[0]; first[1].focus(); first[1].select(); return true;
   }
@@ -147,7 +149,8 @@ export function commandLine(form, { run, commands, state, start }) {
     if (line === '?') { input.value = ''; helpDialog(commands()); return; }
     const chg = find(); if (chg?.actions.some((a) => a.do === 'change_call') && !/^[^\s.]+[\s.]+\S+[\s,]+\S/.test(line)) { openBoxes(chg); return; }     // "CHG .12" on its own opens the boxes too
     past = [...past.filter((x) => x !== line), line].slice(-50); at = past.length;
-    if (await run({ line })) { input.value = ''; hint.textContent = ''; } else input.select();
+    const r = await run({ line }); if (r === 'keep') return;
+    if (r) { input.value = ''; hint.textContent = ''; } else input.select();
   });
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('dialog[open]')) { close(); input.focus(); input.select(); } });
   return { input, close };

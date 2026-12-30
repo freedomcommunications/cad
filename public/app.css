@@ -28,6 +28,7 @@ tr.pick{cursor:pointer}tr.pick:hover{background:var(--raised)}tr.on,tr.on:hover{
 .panel{background:var(--panel);overflow:auto;min-width:0;min-height:0}.panel .head{display:flex;align-items:center;gap:10px;padding:8px 12px;border-bottom:1px solid var(--line)}
 .duty{display:inline-block;width:10px;height:10px;border-radius:50%;border:2px solid var(--soft);margin-right:7px}.duty.in{background:#2e9e6b;border-color:#2e9e6b}.via{color:var(--amber);margin-left:6px}:root[data-theme=day] .via{color:#7a5200}.via.lost{opacity:.45}
 .tag{display:inline-block;border-radius:2px;padding:0 6px;font-weight:700;white-space:nowrap}.tag.ok{background:#2e9e6b;color:#0b151c}.tag.warn{background:var(--amber);color:var(--amber-ink)}.tag.no{background:#cf3f4f;color:#fff}
+.off{color:var(--amber);font-weight:700;font-size:12px;margin-top:3px}:root[data-theme=day] .off{color:#7a5200}
 .sat{position:absolute;left:10px;top:10px;z-index:2}
 .reopened{display:inline-block;border:1px solid currentColor;color:var(--amber);border-radius:2px;padding:0 6px;font-weight:700;white-space:nowrap}:root[data-theme=day] .reopened{color:#7a5200}
 .empty{padding:18px 14px;color:var(--soft)}
@@ -50,3 +51,4 @@ dialog.wide{width:min(980px,96vw)}
 .maplibregl-popup-content{background:var(--panel)!important;color:var(--ink);font:14px/1.4 B612}.maplibregl-popup-tip{display:none}
 .maplibregl-ctrl-attrib a{color:#235}
 @media(max-width:700px){.two{grid-template-columns:1fr}}
+.boxed{border-left:4px solid var(--amber);padding:2px 0 2px 10px}

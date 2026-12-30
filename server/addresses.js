@@ -24,7 +24,7 @@ let bases = null;
 export const forget = () => { bases = null; };
 export const loaded = async (c = pool) => !!(await one('SELECT 1 FROM streets LIMIT 1', [], c)) || !!(await one('SELECT 1 FROM address_points LIMIT 1', [], c));
 const close = (a, b) => { if (Math.abs(a.length - b.length) > 2) return 9; let p = [...Array(b.length + 1).keys()]; for (let i = 1; i <= a.length; i++) { const r = [i]; for (let j = 1; j <= b.length; j++) r[j] = Math.min(p[j] + 1, r[j - 1] + 1, p[j - 1] + (a[i - 1] !== b[j - 1])); p = r; } return p[b.length]; };
-const metres = (a, b) => Math.hypot((a[0] - b[0]) * Math.cos(a[1] * Math.PI / 180), a[1] - b[1]) * 111320;
+export const metres = (a, b) => Math.hypot((a[0] - b[0]) * Math.cos(a[1] * Math.PI / 180), a[1] - b[1]) * 111320;
 
 function along(line, f) {
   const d = line.slice(1).map((p, i) => metres(line[i], p)); let left = d.reduce((x, y) => x + y, 0) * f;
@@ -40,7 +40,7 @@ function onBlock(n, r) {
   return null;
 }
 const nameOf = (r) => r.name;
-const fits = (k, r) => (!k.dir || r.dir === k.dir) && (!k.suf || r.suf === k.suf);
+export const fits = (k, r) => (!k.dir || r.dir === k.dir) && (!k.suf || r.suf === k.suf);
 
 /** Every place this house number could be on the given rows, one per street name and ZIP or town. */
 async function houses(num, unit, rows, c) {
@@ -72,27 +72,34 @@ export async function verify(text, { pick, c = pool } = {}) {
   if (pick && r.state !== 'yes') { const m = r.candidates.find((x) => x.id === pick); if (m) return { state: 'yes', match: { ...m, label: m.where ? `${m.label} (${m.where})` : m.label }, candidates: [] }; }
   return r;
 }
+/** Splits "12 Oak St Apt 3" into its number, street and unit, or "Main St / Oak St" into two streets. */
+export function readAddress(text) {
+  const two = text.replace(/\b(\d+)\/(\d+)\b/g, '$1_$2').split(/\s*[/&@]\s*|\s+(?:and|at)\s+/i).map((x) => x.replace('_', '/'));
+  if (two.length === 2 && two.every((x) => /[a-z]/i.test(x))) return { cross: two };
+  const m = /^(\d+[a-z]?)(?:\s+\d\/\d)?\s+(.+)$/i.exec(text); if (!m) return {};
+  const u = /\s+((?:apt|apartment|unit|suite|ste|lot|rm|room|bldg|fl|floor|trlr)\b\.?\s*\S+|#\s*\S+)\s*$/i.exec(m[2]);
+  return { num: m[1], unit: u ? ` ${u[1]}` : '', street: u ? m[2].slice(0, u.index) : m[2] };
+}
 async function look(text, c) {
   if (!text) return { state: 'none', message: 'Type an address.', candidates: [] };
   const place = await one(`SELECT id, name, coords FROM map_items WHERE shape='point' AND lower(name)=lower($1) LIMIT 1`, [text], c);
   if (place) return { state: 'yes', match: { id: `m${place.id}`, label: place.name, where: 'Saved place', lon: place.coords[0], lat: place.coords[1], exact: true }, candidates: [] };
-  const two = text.replace(/\b(\d+)\/(\d+)\b/g, '$1_$2').split(/\s*[/&@]\s*|\s+(?:and|at)\s+/i).map((x) => x.replace('_', '/'));
-  if (two.length === 2 && two.every((x) => /[a-z]/i.test(x))) return crossing(two[0], two[1], c);
-  const m = /^(\d+[a-z]?)(?:\s+\d\/\d)?\s+(.+)$/i.exec(text);
-  if (!m) return { state: 'none', message: 'Add a house number, or a cross street like Main St / Oak St.', candidates: [] };
-  const u = /\s+((?:apt|apartment|unit|suite|ste|lot|rm|room|bldg|fl|floor|trlr)\b\.?\s*\S+|#\s*\S+)\s*$/i.exec(m[2]), unit = u ? ` ${u[1]}` : '', street = u ? m[2].slice(0, u.index) : m[2], k = streetKey(street);
-  const rows = await streetRows([k.base], c), good = rows.filter((r) => fits(k, r)), hits = (await houses(m[1], unit, good, c)).filter((h) => fits(k, h.row)), tidy = (l) => l.map(({ row, ...x }) => x);
+  const { cross, num, unit, street } = readAddress(text);
+  if (cross) return crossing(cross[0], cross[1], c);
+  if (!num) return { state: 'none', message: 'Add a house number, or a cross street like Main St / Oak St.', candidates: [] };
+  const k = streetKey(street);
+  const rows = await streetRows([k.base], c), good = rows.filter((r) => fits(k, r)), hits = (await houses(num, unit, good, c)).filter((h) => fits(k, h.row)), tidy = (l) => l.map(({ row, ...x }) => x);
   if (hits.length === 1) return { state: 'yes', match: tidy(hits)[0], candidates: [] };
   if (hits.length) return { state: 'many', message: 'More than one match. Which one?', candidates: tidy(hits).slice(0, 12) };
-  const others = tidy(await houses(m[1], unit, rows, c)).slice(0, 12);
-  if (others.length) return { state: 'none', message: `No ${m[1]} ${street}. Did you mean one of these?`, candidates: others };
+  const others = tidy(await houses(num, unit, rows, c)).slice(0, 12);
+  if (others.length) return { state: 'none', message: `No ${num} ${street}. Did you mean one of these?`, candidates: others };
   if (good.length) {
     const n = good.flatMap((r) => [r.lfrom, r.lto, r.rfrom, r.rto]).filter((x) => x != null);
-    return { state: 'number', message: `${good[0].name} is in the county, but there's no ${m[1]} on it.${n.length ? ` Numbers run from ${Math.min(...n)} to ${Math.max(...n)}.` : ''}`, candidates: [] };
+    return { state: 'number', message: `${good[0].name} is in the county, but there's no ${num} on it.${n.length ? ` Numbers run from ${Math.min(...n)} to ${Math.max(...n)}.` : ''}`, candidates: [] };
   }
   bases ??= (await q('SELECT DISTINCT base FROM streets UNION SELECT DISTINCT base FROM address_points', [], c)).map((x) => x.base);
   const near = k.base.length < 4 ? [] : bases.map((b) => [close(k.base, b), b]).filter(([d]) => d <= (k.base.length > 6 ? 2 : 1)).sort((x, y) => x[0] - y[0]).slice(0, 5).map(([, b]) => b);
-  const like = near.length ? tidy(await houses(m[1], unit, await streetRows(near, c), c)).slice(0, 8) : [];
+  const like = near.length ? tidy(await houses(num, unit, await streetRows(near, c), c)).slice(0, 8) : [];
   return { state: 'none', message: like.length ? `${street} isn't in the address list. Did you mean one of these?` : `${street} isn't in the address list for this county.`, candidates: like };
 }
 

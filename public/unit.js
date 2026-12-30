@@ -69,7 +69,7 @@ async function sendNote() {
 }
 function draw() {
   const u = unit(), c = mine(), now = Date.now() + skew, st = u && s.statuses.find((x) => x.code === u.status), band = $('.band');
-  fill(band, u ? [h('span', null, `${u.callsign}: ${st.label}`), h('span', { style: { fontWeight: 400 } }, since(u.status_at, now))] : 'Not signed on', h('span.grow'),
+  fill(band, u ? [h('span', null, `${u.callsign}: ${st.label}`), h('span', { style: { fontWeight: 400 } }, since(u.status_at, now)), u.log_off && h('span', null, 'You will be logged off when you clear')] : 'Not signed on', h('span.grow'),
     !online && h('span', null, 'No connection, showing the last update'), queue.length > 0 && h('span', null, `${queue.length} waiting to send`), u && online && !queue.length && h('button', { onclick: () => { location.href = '/signon'; } }, 'Change unit'));
   band.style.background = st?.color ?? 'var(--raised)'; band.style.color = st ? inkOn(st.color) : '';
   $('.acts').hidden = $('.cmd').hidden = !u;

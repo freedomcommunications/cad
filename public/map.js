@@ -26,10 +26,11 @@ export async function saveMap(kind, info, progress) {
 
 export async function createMap(el, { info, onCall, onUnit } = {}) {
   const box = h('div.gl'), note = h('div.note', { hidden: true }); el.append(box, note);
-  let items = store.get('mapItems', { v: '', items: [] }), base = null, photos = null, wantPhotos = store.get('photos', true), marks = [], pins = [], drawing = null;
+  let items = store.get('mapItems', { v: '', items: [] }), base = null, photos = null, wantPhotos = store.get('photos', true), marks = [], pins = [], drawing = null, names = [];
+  const empty = { type: 'FeatureCollection', features: [] }; let drawn = empty;
   const style = () => {
     const root = location.origin, sat = photos && wantPhotos, day = theme() === 'day' && !sat, flavor = day ? 'light' : 'dark';
-    const s = { version: 8, sources: { items: { type: 'geojson', data: geo() }, draw: { type: 'geojson', data: empty } }, layers: [{ id: 'ground', type: 'background', paint: { 'background-color': day ? '#d5dde2' : '#14232f' } }] };
+    const s = { version: 8, sources: { items: { type: 'geojson', data: geo() }, draw: { type: 'geojson', data: drawn } }, layers: [{ id: 'ground', type: 'background', paint: { 'background-color': day ? '#d5dde2' : '#14232f' } }] };
     if (sat) { s.sources.photos = { type: 'raster', url: `pmtiles://${photos}`, tileSize: 256, attribution: 'USDA, USGS The National Map' }; s.layers.push({ id: 'photos', type: 'raster', source: 'photos' }); }
     if (base) {
       s.glyphs = `${root}/vendor/fonts/{fontstack}/{range}.pbf`; s.sprite = `${root}/vendor/sprites/${flavor}`;
@@ -43,7 +44,6 @@ export async function createMap(el, { info, onCall, onUnit } = {}) {
       { id: `${src}-line`, type: 'line', source: src, paint: { 'line-color': ['get', 'color'], 'line-width': 3 } });
     return s;
   };
-  const empty = { type: 'FeatureCollection', features: [] };
   const feature = (i) => ({ type: 'Feature', properties: { id: i.id ?? 0, color: i.color }, geometry: i.shape === 'line' ? { type: 'LineString', coordinates: i.coords } : { type: 'Polygon', coordinates: [[...i.coords, i.coords[0]]] } });
   const geo = () => ({ type: 'FeatureCollection', features: items.items.filter((i) => i.shape !== 'point').map(feature) });
   const toggle = h('button.sat', { type: 'button', hidden: true, onclick: () => { wantPhotos = !wantPhotos; store.set('photos', wantPhotos); label(); map.setStyle(style(), { diff: false }); } }); el.append(toggle);
@@ -68,6 +68,7 @@ export async function createMap(el, { info, onCall, onUnit } = {}) {
   const pin = (cls, text, color, at, click, title) => new Marker({ element: h(`div.pin.${cls}`, { title, style: { background: color, color: inkOn(color) }, onclick: (e) => { if (drawing) return; e.stopPropagation(); click?.(); } }, text) }).setLngLat(at).addTo(map);
   const drawItems = () => { pins.forEach((p) => p.remove()); pins = items.items.filter((i) => i.shape === 'point').map((i) => pin('place', i.name, i.color, i.coords, () => about(i, i.coords), i.note)); map.getSource('items')?.setData(geo()); };
   drawItems();
+  const put = (d) => { drawn = d; const src = map.getSource('draw'); if (src) src.setData(d); else map.once('load', () => map.getSource('draw')?.setData(drawn)); };   // the map may still be loading
   return {
     map, setBase,
     /** Picks up new map items, or a new street map, when the server has one. */
@@ -78,8 +79,10 @@ export async function createMap(el, { info, onCall, onUnit } = {}) {
       for (const u of s.units) if (u.lat != null) { const t = s.statuses.find((x) => x.code === u.status); marks.push(pin('unit', u.callsign, t.color, [u.lon, u.lat], () => onUnit?.(u), `${t.label}, position from ${new Date(u.loc_at).toLocaleTimeString()}`)); }
     },
     go(c) { if (c?.lat != null) map.easeTo({ center: [c.lon, c.lat], zoom: Math.max(map.getZoom(), 14), duration: matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 500 }); },
-    draw(fn) { drawing = fn; map.getCanvas().style.cursor = fn ? 'crosshair' : ''; if (!fn) map.getSource('draw')?.setData(empty); },
-    preview(i) { const min = i.shape === 'area' ? 3 : 2; map.getSource('draw')?.setData(i.shape !== 'point' && i.coords.length >= min ? { type: 'FeatureCollection', features: [feature(i)] } : empty); },
+    draw(fn) { drawing = fn; map.getCanvas().style.cursor = fn ? 'crosshair' : ''; if (!fn) put(empty); },
+    preview(i) { const min = i.shape === 'area' ? 3 : 2; put(i.shape !== 'point' && i.coords.length >= min ? { type: 'FeatureCollection', features: [feature(i)] } : empty); },
+    /** Shows a set of areas, lines and named spots, replacing the last set. */
+    paint(list, spots = []) { put({ type: 'FeatureCollection', features: list.map(feature) }); names.forEach((x) => x.remove()); names = spots.map((x) => pin('place', x.name, x.color, x.at)); },
     fit([w, s, e, n]) { map.fitBounds(new LngLatBounds([w, s], [e, n]), { padding: 20, duration: 0 }); },
     marker: (at, color = '#f3b63f') => pin('call', 'Here', color, at),
   };

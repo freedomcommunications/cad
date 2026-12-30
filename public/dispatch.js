@@ -2,14 +2,18 @@ import { $, h, api, fill, stamp, store, live, topbar, chip, time, since, askFiel
 import { createMap } from './map.js';
 import { CALL_DETAILS, LABELS } from './search-boxes.js';
 import { addressBox } from './address.js';
+import { boxUnits, boxText, skippedText } from './boxes.js';
 let cmdLine, s, sel = null, picked = new Set(), map, detail, skew = 0;
 const status = (c) => s.statuses.find((x) => x.code === c);
 const say = (t, ok) => { const o = $('.cmd .say'); o.textContent = t; o.style.color = ok ? '' : '#8c1208'; };
 
 async function run(input) {
+  // "D .12" with no units: put the box's units on the line, to be checked and sent with a second Enter.
+  const bare = input.line && /^\s*([^\s.]+)[\s.]+(\d{1,6})\s*$/.exec(input.line), dc = bare && sender();
+  if (dc && [dc.code, ...dc.aliases].includes(bare[1].toUpperCase())) { const c = s.calls.find((x) => x.short === Number(bare[2])), b = boxUnits(c, s); if (b && !b.units.length && !picked.size) { say(boxText(b), false); return false; } if (b?.units.length && (!picked.size || boxed)) { if (sel !== c.id) { sel = c.id; loadDetail(); } fillLine(c.id); draw(); return 'keep'; } }
   try {
     const r = await api('command', { as: 'dispatcher', callId: sel, today: new Date().toLocaleDateString('en-CA'), ...input }); say(r.message, r.ok);
-    if (r.ok) { picked.clear(); filled = null; if (r.openCall) sel = r.openCall; if (r.search) await showSearch(r.search); else if (r.openCall && shown === r.openCall) closeWin(); if (r.printCall) printCall(r.printCall); await refresh(); if (r.openCall) map?.go(s.calls.find((c) => c.id === sel)); }
+    if (r.ok) { picked.clear(); filled = boxed = null; if (r.openCall) sel = r.openCall; if (r.search) await showSearch(r.search); else if (r.openCall && shown === r.openCall) closeWin(); if (r.printCall) printCall(r.printCall); await refresh(); if (r.openCall) map?.go(s.calls.find((c) => c.id === sel)); }
     if (r.ok && r.fixAddress && !$('dialog[open]')) fixAddress(r.fixAddress, r.address);
     if (!r.ok && !$('dialog[open]')) { if (r.needAddress && !entry) newCall(r.needAddress); else if (r.fixAddress) fixAddress(r.fixAddress, r.address); }
     return r.ok;
@@ -75,6 +79,8 @@ async function listCalls(out, want) {
   } catch (e) { fill(out, h('p.empty.bad', null, e.message)); }
 }
 async function press(cmd) {
+  // The Dispatch button uses the call's box when you haven't picked units yourself.
+  if (cmd === sender() && sel && (!picked.size || (boxed && boxed !== sel))) { const c = s.calls.find((x) => x.id === sel); if (boxed) { picked.clear(); boxed = null; } if (boxUnits(c, s)?.units.length) { fillLine(sel); draw(); return; } }
   const args = {}, uf = cmd.fields.find((f) => f.type === 'units' || f.type === 'unit'), cf = cmd.fields.find((f) => f.type === 'call' || f.type === 'target');
   if (cf && sel) args[cf.key] = s.calls.find((c) => c.id === sel)?.number ?? detail?.call.number;
   else if (cf?.type === 'target' && picked.size === 1) args[cf.key] = [...picked][0];
@@ -85,17 +91,27 @@ async function press(cmd) {
   const done = []; for (const u of each) { if (!(await run({ code: cmd.code, args: { ...a, [uf.key]: u } }))) { if (done.length) say(`${done.join(', ')} done. ${$('.cmd .say').textContent}`, false); return; } done.push(u); }
   say(`${done.join(', ')} ${cmd.label.toLowerCase()}`, true);
 }
-// Double-click a call and the dispatch command is typed for you: "D .12 EMA1". Enter sends it.
+// Double-click a call and it opens in the message window, with the dispatch command typed for you: "D .12 EMA1". Enter sends it.
 // Units picked on the board are included, and picking more keeps the line up to date until you edit it yourself.
-let filled = null, last = {};
-function fillLine(id) {
-  const cmd = s.commands.find((x) => x.actions.some((a) => a.do === 'assign')), c = s.calls.find((x) => x.id === id), input = $('#line'); if (!cmd || !c) return; cmdLine.close();
+// A call inside a box gets that box's units picked for you, unless you already picked some by hand.
+let filled = null, last = {}, boxed = null;             // boxed: the call whose box picked the units
+const sender = () => s.commands.find((x) => x.actions.some((a) => a.do === 'assign'));
+function fillLine(id, again) {
+  const cmd = sender(), c = s.calls.find((x) => x.id === id), input = $('#line'); if (!cmd || !c) return;
+  if (!again) {
+    cmdLine.close(); if (boxed) { picked.clear(); boxed = null; }
+    const b = boxUnits(c, s);
+    if (b && !picked.size) { b.units.forEach((u) => picked.add(u)); if (b.units.length) boxed = id; say(`${boxText(b)}${b.units.length ? ' Press Enter to send.' : ''}`, !b.skipped.length); }
+    else if (b) say(`Using the units you picked, not ${b.name}.`, true);
+    else if (c.unplaced && !picked.size) say("This call isn't on the map, so boxes drawn on the map can't be checked for it.", true);
+    else say('', true);                                  // never leave the last call's box message up
+  }
   filled = { id, text: `${cmd.code} .${c.short} ${s.units.filter((u) => picked.has(u.callsign)).map((u) => u.callsign).join(' ')}` };
-  input.value = filled.text; input.dispatchEvent(new Event('input')); input.focus(); input.setSelectionRange(input.value.length, input.value.length);
+  input.value = filled.text; input.dispatchEvent(new Event('input')); if (again === 'quiet') return; input.focus(); input.setSelectionRange(input.value.length, input.value.length);
 }
 function pick(id, now = Date.now()) {
   const twice = last.id === id && now - last.at < 450; last = { id, at: now };
-  if (twice) { if (sel !== id) { sel = id; draw(); loadDetail(); } fillLine(id); return; }
+  if (twice) { if (sel !== id) { sel = id; draw(); loadDetail(); } results = null; fillLine(id); draw(); showCall(id); return; }
   sel = sel === id ? null : id; draw(); loadDetail(); map?.go(s.calls.find((c) => c.id === sel)); }
 
 function draw() {
@@ -110,11 +126,11 @@ function draw() {
   // A filled dot is logged in. After the name: * means it's sending GPS, M means signed on from the website or an app.
   const mark = (u) => h('span', null, h('span.duty', { className: `duty${u.on_duty ? ' in' : ''}`, role: 'img', 'aria-label': u.on_duty ? 'Logged in' : 'Logged off', title: u.on_duty ? 'Logged in' : 'Logged off' }), h('b', { title: u.crew ? `Crew: ${u.crew}` : 'No one is signed on' }, u.callsign),
     u.on_duty && u.signed && h('b', { className: `via${u.linked ? '' : ' lost'}`, title: `${u.gps ? 'Sending GPS' : 'Signed on from the website or an app'}${u.linked ? '' : ', but not heard from in the last 2 minutes'}` }, u.gps ? '*' : 'M'));
-  const unitRow = (u, cells) => { const t = () => { picked.has(u.callsign) ? picked.delete(u.callsign) : picked.add(u.callsign); draw(); if (filled && $('#line').value === filled.text) fillLine(filled.id); }; return h(`tr.pick${picked.has(u.callsign) ? '.on' : ''}`, { tabIndex: 0, 'aria-selected': picked.has(u.callsign), onclick: t, onkeydown: (e) => e.key === 'Enter' && t() }, h('td', null, mark(u)), cells.map((x) => h('td', null, x))); };
+  const unitRow = (u, cells) => { const t = () => { picked.has(u.callsign) ? picked.delete(u.callsign) : picked.add(u.callsign); draw(); if (filled && $('#line').value === filled.text) fillLine(filled.id, true); }; return h(`tr.pick${picked.has(u.callsign) ? '.on' : ''}`, { tabIndex: 0, 'aria-selected': picked.has(u.callsign), onclick: t, onkeydown: (e) => e.key === 'Enter' && t() }, h('td', null, mark(u)), cells.map((x) => h('td', null, x))); };
   const unitTable = (heads, list, cells) => h('table', null, h('thead', null, h('tr', null, ['Unit', ...heads].map((x) => h('th', null, x)))), h('tbody', null, list.map((u) => unitRow(u, cells(u)))));
   const callOf = (u) => s.calls.find((x) => x.units.includes(u.id)), inService = s.units.filter((u) => u.on_duty), busy = inService.filter((u) => !status(u.status).available && !callOf(u)), ready = inService.filter((u) => !busy.includes(u)), pill = (u) => chip(status(u.status).label, status(u.status).color);
   fill($('#units'), h('div.head', null, h('h2', null, 'Units'), h('span.soft', null, `${ready.filter((u) => status(u.status).available).length} available`)),
-    ready.length > 0 && unitTable(['Status', 'For', 'Call', 'Address'], ready, (u) => [pill(u), since(u.status_at, now), callOf(u)?.short ?? '', u.dest ? [u.dest, u.dest_address && h('div.soft', null, u.dest_address)] : callOf(u)?.address ?? '']),
+    ready.length > 0 && unitTable(['Status', 'For', 'Call', 'Address'], ready, (u) => [[pill(u), u.log_off && h('div.off', { title: `L ${u.callsign} cancels this` }, 'Logging off after call')], since(u.status_at, now), callOf(u)?.short ?? '', u.dest ? [u.dest, u.dest_address && h('div.soft', null, u.dest_address)] : callOf(u)?.address ?? '']),
     !inService.length && h('p.empty', null, s.units.length ? 'No units are logged in. Type L and the unit name.' : 'No units yet. An admin can add them under Admin, Units.'),
     busy.length > 0 && [h('div.head', null, h('h2', null, 'Busy'), h('span.soft', null, 'Unable to dispatch')), unitTable(['Status', 'For', 'Reason'], busy, (u) => [pill(u), since(u.status_at, now), u.status_note])]);
   fill($('.acts'), s.commands.filter((c) => c.button).map((c) => h('button', { type: 'button', style: { borderLeftColor: c.color }, title: c.format, onclick: () => press(c) }, c.label)));
@@ -134,15 +150,16 @@ function fixAddress(id, typed) {
 }
 /** One call: details, times and notes. Used by both the middle panel and the message window. */
 function callView(d) {
-  const c = d.call, reopen = s.commands.find((x) => x.actions.length === 1 && x.actions[0].do === 'reopen_call' && x.fields.length === 1);
+  const c = d.call, b = boxUnits(s.calls.find((x) => x.id === c.id), s), reopen = s.commands.find((x) => x.actions.length === 1 && x.actions[0].do === 'reopen_call' && x.fields.length === 1);
   return [h('div.head', null, h('h2.grow', null, `Call ${c.number}`), c.status !== 'closed' && c.reopened && h('span.reopened', null, 'Reopened'), c.status === 'closed' && [h('span.soft', null, 'Closed'), reopen && h('button', { onclick: () => run({ code: reopen.code, args: { [reopen.fields[0].key]: c.number } }) }, 'Reopen')], h('a.btn', { href: `/print?id=${c.id}&go=1`, target: '_blank' }, 'Print')),
     h('div.stack', { style: { padding: '12px' } }, h('div.addr', null, c.address), addressTag(c), c.details.weapons && h('div', null, h('span.tag.no', null, 'Weapons'), ` ${c.details.weapons}`), c.cross_street && h('div', null, `Cross street: ${c.cross_street}`), CALL_DETAILS.filter(([k]) => k !== 'weapons' && c.details[k]).map(([k, l]) => h('div', null, `${l}: ${c.details[k]}`)), h('div.row', null, chip(c.type_label, s.types.find((t) => t.code === c.type)?.color ?? '#5b7083'), `Priority ${c.priority}`, h('span.soft', null, `Received ${new Date(c.created_at).toDateString() === new Date().toDateString() ? time(c.created_at) : stamp(c.created_at)}`)),
-      (c.caller || c.phone) && h('div', null, 'Caller: ', [c.caller, c.phone].filter(Boolean).join(', ')), c.disposition && h('div', null, `Disposition: ${c.disposition}`), c.status !== 'closed' && c.verified !== 'no' && c.lat == null && h('span.soft', null, 'Not on the map yet.')),
+      (c.caller || c.phone) && h('div', null, 'Caller: ', [c.caller, c.phone].filter(Boolean).join(', ')), c.disposition && h('div', null, `Disposition: ${c.disposition}`), c.status !== 'closed' && c.verified !== 'no' && c.lat == null && h('span.soft', null, 'Not on the map yet.'),
+      b && h('div.boxed', null, h('b', null, b.name), h('div', null, b.units.length ? `Units: ${b.units.join(', ')}` : b.skipped.length ? 'No units are free' : 'No units set for this type of call'), b.skipped.length > 0 && h('div.bad', null, skippedText(b)))),
     d.units.length ? h('div', { style: { overflowX: 'auto' } }, timesTable(d)) : null, logList(d.log)];
 }
 async function loadDetail() {
   const id = sel, box = $('#detail');
-  if (!id) { detail = null; return fill(box, h('p.empty', null, 'Select a call to see its timeline. Double-click one to start a dispatch command for it.')); }
+  if (!id) { detail = null; return fill(box, h('p.empty', null, 'Select a call to see its timeline. Double-click one to open it in a window and start a dispatch command for it.')); }
   try { const d = await api(`calls/${id}?as=dispatcher`); if (id !== sel) return; detail = d; } catch (e) { if (!detail) fill(box, h('p.empty.bad', null, e.message)); return; }
   fill(box, callView(detail));
 }
@@ -211,11 +228,16 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && win && !
 async function refresh() {
   const first = !s; s = await api('state?as=dispatcher'); skew = s.now - Date.now();
   picked = new Set([...picked].filter((c) => s.units.some((u) => u.callsign === c)));
+  // A unit the box picked may have gone on another call or logged out since. Take it off before it's sent.
+  if (boxed) { const k = s.calls.find((c) => c.id === boxed), gone = [...picked].filter((n) => { const u = s.units.find((x) => x.callsign === n); return !u.on_duty || !status(u.status).available || s.calls.some((c) => c.units.includes(u.id)); });
+    if (gone.length) { const live = filled && $('#line').value === filled.text; gone.forEach((n) => picked.delete(n)); if (live && k) { fillLine(boxed, 'quiet'); say(`${gone.join(', ')} ${gone.length > 1 ? 'are' : 'is'} no longer free, so ${gone.length > 1 ? 'they were' : 'it was'} taken off the line.`, false); } } }
   if (first) {
     topbar($('.top'), { agency: s.agency, me: s.me, here: '/dispatch', extra: h('b.bad', { id: 'link', hidden: true, role: 'alert' }, 'No connection to the server. What you see may be out of date.') });
-    cmdLine = commandLine($('.cmd'), { run, commands: () => s.commands, state: () => s, start: (cmd) => {
+    // Clearing or replacing the line lets go of the box's units, so another command can't use them by mistake.
+    $('#line').addEventListener('input', () => { if (boxed && filled && !$('#line').value.startsWith(filled.text.split(' ').slice(0, 2).join(' '))) { picked.clear(); boxed = filled = null; draw(); } });
+    cmdLine = commandLine($('.cmd'), { run, unitsFor: (cmd, text) => { if (cmd !== sender()) return null; const n = text.trim().replace(/^[.#]/, ''), c = s.calls.find((x) => String(x.short) === n || x.number === n); return boxUnits(c, s)?.units.join(' '); }, commands: () => s.commands, state: () => s, start: (cmd) => {
       // The boxes start with the call you have selected and the units you've picked.
-      const out = {}, c = s.calls.find((x) => x.id === sel); for (const f of cmd.fields) { if (f.type === 'call' && c) out[f.key] = `.${c.short}`; if (f.type === 'units' && picked.size) out[f.key] = [...picked].join(' '); if ((f.type === 'unit' || f.type === 'target') && picked.size === 1) out[f.key] = [...picked][0]; if (f.type === 'target' && !picked.size && c) out[f.key] = `.${c.short}`; } return out;
+      const out = {}, c = s.calls.find((x) => x.id === sel); for (const f of cmd.fields) { if (f.type === 'call' && c) out[f.key] = `.${c.short}`; if (f.type === 'units' && picked.size) out[f.key] = [...picked].join(' '); if ((f.type === 'unit' || f.type === 'target') && picked.size === 1) out[f.key] = [...picked][0]; if (f.type === 'target' && picked.size > 1 && cmd.actions.some((a) => a.do === 'close_call')) out[f.key] = [...picked].join(' '); if (f.type === 'target' && !picked.size && c) out[f.key] = `.${c.short}`; } return out;
     } });
     createMap($('#map'), { info: s.map, onCall: (c) => { if (sel !== c.id) pick(c.id); }, onUnit: (u) => { picked.add(u.callsign); draw(); } }).then((m) => { map = m; m.sync(); m.show(s); }).catch((e) => fill($('#map'), h('p.empty', null, `The map can't be shown on this computer: ${e.message}`)));
   } else if (map && (s.map.itemsVersion !== mapV || verOf(s.map) !== baseV)) map.sync();
