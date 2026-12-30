@@ -91,7 +91,7 @@ async function body(req) {
   try { return JSON.parse(Buffer.concat(parts) || '{}') ?? {}; } catch { throw new Deny(400, 'Bad request.'); }
 }
 async function api(req, res, url) {
-  const [, , a, b, c] = url.pathname.split('/'), m = req.method, p = url.searchParams;
+  const [, , a, b, c, d] = url.pathname.split('/'), m = req.method, p = url.searchParams;
   if (m !== 'GET' && req.headers['x-cad'] !== '1') throw new Deny(403, 'Request blocked.');   // other websites can't send this header
   if (a === 'login' && m === 'POST') return login(req, res, await body(req));
   if (a === 'about') return { agency: (await getSettings()).agency, version: VERSION };
@@ -148,7 +148,8 @@ async function api(req, res, url) {
   if (b && admin.isTable(b)) {
     const key = c === undefined ? null : ['units', 'map_items', 'commands'].includes(b) ? Number(c) : decodeURIComponent(c);
     if (m === 'GET') return admin.list(b);
-    const r = m === 'POST' ? await admin.save(b, key, await body(req)) : m === 'DELETE' && key != null ? await admin.remove(b, key) : null;
+    const gone = m === 'DELETE' || (m === 'POST' && d === 'delete'); if (gone && key == null) throw new Deny(404, 'Not found.');
+    const r = gone ? await admin.remove(b, key) : m === 'POST' ? await admin.save(b, key, await body(req)) : null;
     changed(); return r ?? {};
   }
   throw new Deny(404, 'Not found.');

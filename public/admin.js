@@ -14,7 +14,7 @@ function edit(title, body, save, del) {
 const table = (heads, rows, open, cells) => h('table', null, h('thead', null, h('tr', null, heads.map((x) => h('th', null, x)))), h('tbody', null, rows.map((r) => h(`tr.pick${r.active === false ? '.off' : ''}`, { tabIndex: 0, onclick: () => open(r), onkeydown: (e) => e.key === 'Enter' && open(r) }, cells(r).map((c) => h('td', null, c))))));
 const head = (title, about, btn, fn) => [h('div.row', null, h('h1.grow', null, title), btn && h('button.main', { onclick: fn }, btn)), h('p.soft', null, about)];
 const put = (t, r, key, b) => api(`admin/${t}${r ? `/${encodeURIComponent(r[key])}` : ''}`, b);
-const del = (t, r, key) => r && (() => api(`admin/${t}/${encodeURIComponent(r[key])}`, undefined, 'DELETE'));
+const del = (t, r, key) => r && (() => api(`admin/${t}/${encodeURIComponent(r[key])}/delete`, {}));   // a plain POST: some firewalls block DELETE requests
 
 const pages = {
   async Users() {
