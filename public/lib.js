@@ -1,4 +1,5 @@
 // Shared pieces for every screen. Text always goes in as text, never as HTML.
+import { CALL_BOXES, UNIT_BOXES, CHANGE_BOXES } from './search-boxes.js';
 export function h(tag, props, ...kids) {
   const [t, ...cls] = tag.split('.'), el = document.createElement(t);
   if (cls.length) el.className = cls.join(' ');
@@ -70,13 +71,15 @@ export function topbar(el, { agency, me, here, extra }) {
 export function askFields(cmd, s, args, { hide = [], optional = true } = {}) {
   const fields = cmd.fields.filter((f) => !hide.includes(f.type) && args[f.key] === undefined && (f.required || (optional && f.type !== 'call')));
   if (!fields.length) return Promise.resolve(args);
+  const inOut = cmd.actions.some((a) => a.do === 'unit_login'), list = s.units.filter((u) => (inOut ? !u.on_duty : u.on_duty));
   return new Promise((done) => {
     let result = null;
     const inputs = fields.map((f) => {
       const name = f.required ? f.label : `${f.label} (optional)`, base = { name: f.key, required: f.required };
       const el = f.type === 'type' ? select(base, [['', 'Choose a type'], ...s.types.filter((t) => t.active).map((t) => [t.code, `${t.code}  ${t.label}`])])
-        : f.type === 'unit' ? select(base, [['', ''], ...s.units.map((u) => [u.callsign, u.callsign])])
-        : f.type === 'units' ? select({ ...base, multiple: true, size: 6 }, s.units.map((u) => [u.callsign, `${u.callsign}  ${s.statuses.find((x) => x.code === u.status)?.label}`]))
+        : f.type === 'dispo' ? select(base, [['', 'Choose a dispo'], ...s.dispos.map((d) => [d.code, `${d.code}  ${d.label}`])])
+        : f.type === 'unit' ? select(base, [['', ''], ...list.map((u) => [u.callsign, u.callsign])])
+        : f.type === 'units' ? select({ ...base, multiple: true, size: 6 }, list.map((u) => [u.callsign, `${u.callsign}  ${s.statuses.find((x) => x.code === u.status)?.label}`]))
         : f.type === 'call' || f.type === 'target' ? select(base, [['', ''], ...s.calls.map((c) => [c.number, `${c.short}  ${c.address}`])])
         : f.type === 'priority' ? select(base, [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [n, n]))
         : h('input', { ...base, inputMode: f.type === 'number' ? 'decimal' : 'text', autocomplete: 'off' });
@@ -96,17 +99,56 @@ export function timesTable(d) {
 export function helpDialog(cmds) {
   dialog('Commands', h('table', null, h('tbody', null, cmds.map((c) => h('tr', null, h('td', null, h('b', null, c.format)), h('td', null, c.label, c.aliases.length ? h('span.soft', null, ` (also ${c.aliases.join(', ')})`) : ''))))), { wide: true });
 }
-/** The command line: Enter runs, up and down step through what you typed before. */
-export function commandLine(form, { run, commands }) {
-  const input = $('input', form), hint = $('.hint', form); let past = [], at = 0;
-  input.addEventListener('input', () => { const c = commands().find((x) => [x.code, ...x.aliases].includes(input.value.trim().split(/[\s.]+/)[0].toUpperCase())); hint.textContent = c ? c.format : ''; });
-  input.addEventListener('keydown', (e) => { if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return; e.preventDefault(); at = Math.max(0, Math.min(past.length, at + (e.key === 'ArrowUp' ? -1 : 1))); input.value = past[at] ?? ''; });
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault(); const line = input.value.trim(); if (!line) return;
-    if (line === '?') { input.value = ''; helpDialog(commands()); return; }
-    past = [...past.filter((x) => x !== line), line].slice(-50); at = past.length;
-    if (await run(line)) { input.value = ''; hint.textContent = ''; } else input.select();
+/** The command line: Enter runs, up and down step through what you typed before.
+ *  Typing a command and pressing Tab opens a box for each blank. Tab moves between them, Enter sends, Esc goes back. */
+export function commandLine(form, { run, commands, state, start }) {
+  const input = $('input', form), hint = $('.hint', form); let past = [], at = 0, open = null;
+  const find = () => commands().find((x) => [x.code, ...x.aliases].includes(input.value.trim().split(/[\s.]+/)[0].toUpperCase()));
+  const close = () => { if (!open) return; open.box.remove(); open = null; input.hidden = hint.hidden = false; input.value = ''; hint.textContent = ''; };
+  const lists = { dispo: (s) => s.dispos.map((x) => [x.code, x.label]), type: (s) => s.types.filter((x) => x.active).map((x) => [x.code, x.label]), unit: (s) => s.units.map((u) => [u.callsign, u.kind]), units: (s) => s.units.map((u) => [u.callsign, u.kind]), target: (s) => s.units.map((u) => [u.callsign, u.kind]) };
+  function openBoxes(cmd) {
+    const s = state(), rest = input.value.trim().replace(/^[^\s.]+\s*/, ''), unit = s.as === 'unit', given = start?.(cmd) ?? {};
+    const looks = cmd.actions.every((a) => a.do === 'search_calls'), edits = cmd.actions.some((a) => a.do === 'change_call'), dot = /^[.#]?\d+$|^\d{4}-\d+$/.test(rest);
+    const fields = looks || edits ? (edits ? CHANGE_BOXES : cmd.fields.some((f) => f.key === 'unit') ? UNIT_BOXES : CALL_BOXES).map(([key, label, type]) => ({ key, label, type: type ?? 'text' })) : [...cmd.fields.filter((f) => !(unit && ['unit', 'call', 'target'].includes(f.type)))];
+    const restKey = looks ? (fields[0].key === 'unit' ? 'unit' : dot ? 'callno' : 'address') : fields[0]?.key;
+    if (!fields.length) return false;
+    const boxes = fields.map((f, i) => {
+      const el = h('input', { value: (f.key === restKey && rest) || given[f.key] || '', autocomplete: 'off', spellcheck: false, placeholder: f.type === 'date' ? '12/1' : f.type === 'call' ? '.12' : '' }), wide = f.type === 'text' && !looks && !edits ? '.wide' : ['address', 'comment', 'add_location', 'caller_address'].includes(f.key) ? '.big' : '', opts = lists[f.type]?.(s);
+      if (!opts) return [f, el, h(`label.blank${wide}`, null, f.label, el)];
+      const id = `opts-${f.key}`; el.setAttribute('list', id); return [f, el, h('label.blank', null, f.label, el, h('datalist', { id }, opts.map(([v, l]) => h('option', { value: v }, l || v))))];
+    });
+    const now = new Map();                              // CHG: what each box was filled in with, so only real changes are sent
+    open = { cmd, boxes, now, edits, box: h(`span.blanks${fields.length > 8 ? '.many' : ''}`, null, h('b', { title: cmd.label }, cmd.code), boxes.map((x) => x[2])) };
+    if (edits) {
+      const get = (k) => boxes.find((b) => b[0].key === k)[1];
+      const load = () => {                              // fill in the call as it is now, leaving anything already typed alone
+        const t = get('target').value.trim().toUpperCase(), n = t.replace(/^[.#]/, ''), st = state(), u = st.units.find((x) => x.callsign === t), c = u ? st.calls.find((x) => x.units.includes(u.id)) : /^\d{1,6}$/.test(n) ? st.calls.find((x) => x.short === Number(n)) : st.calls.find((x) => x.number === n);
+        for (const [f, el] of boxes.slice(1)) { if (f.key === 'comment' || el.value !== (now.get(f.key) ?? '')) continue; const v = c ? String(c[f.key] ?? c.details?.[f.key] ?? '') : ''; el.value = v; now.set(f.key, v); }
+      };
+      get('target').addEventListener('change', load); load();
+    }
+    boxes[0][1].addEventListener('keydown', (e) => { if (e.key === 'Tab' && e.shiftKey) { e.preventDefault(); close(); input.value = cmd.code; input.focus(); } });
+    input.hidden = hint.hidden = true; input.after(open.box); const first = looks ? boxes[0] : edits ? boxes[boxes[0][1].value ? 1 : 0] : boxes.find((b) => !b[1].value) ?? boxes[0]; first[1].focus(); first[1].select(); return true;
+  }
+  input.addEventListener('input', () => { const c = find(); hint.textContent = c ? c.format : ''; });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Tab' && !e.shiftKey) { const c = find(); if (c && openBoxes(c)) e.preventDefault(); return; }
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return; e.preventDefault(); at = Math.max(0, Math.min(past.length, at + (e.key === 'ArrowUp' ? -1 : 1))); input.value = past[at] ?? '';
   });
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('dialog[open]')) { input.focus(); input.select(); } });
-  return input;
+  form.addEventListener('keydown', (e) => { if (open && e.key === 'Enter' && e.target !== input && !e.isComposing) { e.preventDefault(); form.requestSubmit(); } });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (open) {
+      const mine = open, args = {}; for (const [f, el] of mine.boxes) { const v = el.value.trim(); if (mine.edits && f.key !== 'target') { if (v !== (mine.now.get(f.key) ?? '').trim()) args[f.key] = v; } else if (v) args[f.key] = f.type === 'units' ? v.split(/[\s,]+/) : v; }
+      if (await run({ code: mine.cmd.code, args })) { if (open === mine) { close(); input.focus(); } } else if (open === mine && !$('dialog[open]')) (mine.boxes.find(([f, el]) => f.required && !el.value.trim()) ?? mine.boxes[0])[1].focus();
+      return;
+    }
+    const line = input.value.trim(); if (!line) return;
+    if (line === '?') { input.value = ''; helpDialog(commands()); return; }
+    const chg = find(); if (chg?.actions.some((a) => a.do === 'change_call') && !/^[^\s.]+[\s.]+\S+[\s,]+\S/.test(line)) { openBoxes(chg); return; }     // "CHG .12" on its own opens the boxes too
+    past = [...past.filter((x) => x !== line), line].slice(-50); at = past.length;
+    if (await run({ line })) { input.value = ''; hint.textContent = ''; } else input.select();
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('dialog[open]')) { close(); input.focus(); input.select(); } });
+  return { input, close };
 }

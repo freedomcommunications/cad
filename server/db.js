@@ -69,12 +69,34 @@ export async function setup() {
         await addCommand(d.commands.find((x) => x[0] === 'UV'), c, true);
         await q(`INSERT INTO settings VALUES ('uv','true'), ('require_verify','true') ON CONFLICT DO NOTHING`, [], c);
       }
+      // 1.1: units log in and out, and Busy becomes UAD.
+      if (!(await one(`SELECT 1 FROM settings WHERE key='duty'`, [], c))) {
+        for (const x of ['L', 'LO']) await addCommand(d.commands.find((m) => m[0] === x), c, true);
+        await q(`UPDATE commands SET code='UAD', label='UAD', aliases='{BSY}' WHERE code='BSY' AND label='Busy' AND NOT EXISTS (SELECT 1 FROM commands WHERE code='UAD' OR 'UAD'=ANY(aliases))`, [], c);
+        await q(`UPDATE statuses SET label='Unable to dispatch', clears_call=false, free_only=true WHERE code='BSY' AND label='Busy'`, [], c);
+        await q(`UPDATE units SET on_duty=false WHERE status='OOS' AND id NOT IN (SELECT unit_id FROM sessions WHERE unit_id IS NOT NULL)`, [], c);
+        await q(`INSERT INTO settings VALUES ('duty','true')`, [], c);
+      }
+      // 1.2: C closes a call with a dispo from the admin's list.
+      if (!(await one(`SELECT 1 FROM settings WHERE key='c_cmd'`, [], c))) {
+        for (const x of d.dispositions) await q('INSERT INTO dispositions (code,label) VALUES ($1,$2) ON CONFLICT DO NOTHING', x, c);
+        const m = d.commands.find((x) => x[0] === 'C');
+        await q(`UPDATE commands SET code='C', aliases='{X,CLOSE}', fields=$1, button=false WHERE code='X' AND label='Close call' AND NOT EXISTS (SELECT 1 FROM commands WHERE code='C' OR 'C'=ANY(aliases))`, [JSON.stringify(m[4])], c);
+        await q(`INSERT INTO settings VALUES ('c_cmd','true')`, [], c);
+      }
+      // 1.4: CHG changes a call. The three separate change buttons go; their typed commands still work.
+      if (!(await one(`SELECT 1 FROM settings WHERE key='chg_cmd'`, [], c))) {
+        await addCommand(d.commands.find((m) => m[0] === 'CHG'), c, true);
+        await q(`UPDATE commands SET button=false WHERE (code,label) IN (('PRI','Change priority'),('TYP','Change type'),('ADR','Change address'))`, [], c);
+        await q(`INSERT INTO settings VALUES ('chg_cmd','true')`, [], c);
+      }
       return;
     }
-    for (const s of d.statuses) await q('INSERT INTO statuses VALUES ($1,$2,$3,$4,$5,$6,$7)', s, c);
+    for (const s of d.statuses) await q('INSERT INTO statuses (code,label,color,available,clears_call,needs_call,sort,free_only) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [...s.slice(0, 7), !!s[7]], c);
+    for (const x of d.dispositions) await q('INSERT INTO dispositions (code,label) VALUES ($1,$2)', x, c);
     for (const t of d.types) await q('INSERT INTO incident_types (code,label,priority,color) VALUES ($1,$2,$3,$4)', t, c);
     for (const m of d.commands) await addCommand(m, c);
-    for (const [k, v] of Object.entries({ ...d.settings, seeded: true, units_create: true, note_m: true, search_cmds: true, no_rc: true, closes_itself: true, uv: true })) await q('INSERT INTO settings VALUES ($1,$2)', [k, JSON.stringify(v)], c);
+    for (const [k, v] of Object.entries({ ...d.settings, seeded: true, units_create: true, note_m: true, search_cmds: true, no_rc: true, closes_itself: true, uv: true, duty: true, c_cmd: true, chg_cmd: true })) await q('INSERT INTO settings VALUES ($1,$2)', [k, JSON.stringify(v)], c);
   });
 }
 export async function getSettings(c = pool) {

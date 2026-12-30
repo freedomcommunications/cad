@@ -1,0 +1,10 @@
+// The boxes IHQ and UHQ open with Tab, in order. The server uses this list too, so the two can't drift apart.
+export const CALL_BOXES = [['from', 'From', 'date'], ['to', 'To', 'date'], ['callno', 'Call number'], ['type', 'Type', 'type'], ['address', 'Location'], ['agency', 'Agency'], ['service', 'Service'], ['group', 'Group'], ['area', 'Area'], ['district', 'District'],
+  ['caller', 'Name'], ['phone', 'Phone'], ['caller_address', 'Caller address'], ['prime', 'Prime unit', 'unit'], ['dispo', 'Dispo', 'dispo'], ['priority', 'Priority'], ['disp_by', 'Dispatched by'], ['entry_by', 'Entered by'], ['lon', 'Longitude'], ['lat', 'Latitude'], ['inc_name', 'Incident name'], ['comment', 'Comments']];
+export const UNIT_BOXES = [['unit', 'Unit', 'unit'], ['from', 'From', 'date'], ['to', 'To', 'date'], ['groups', 'Groups'], ['operator', 'Operators'], ['crew', 'Name'], ['vehicle', 'Vehicle'], ['radio', 'Radio']];
+// What CHG can change, in order. The first box says which call. Comments adds a note rather than replacing anything.
+export const CHANGE_BOXES = [['target', 'Call or unit', 'target'], ['address', 'Location'], ['type', 'Type', 'type'], ['priority', 'Priority'], ['cross_street', 'Cross street'], ['add_location', 'More about the location'], ['agency', 'Agency'], ['service', 'Service'], ['group', 'Group'], ['area', 'Area'], ['district', 'District'],
+  ['caller', 'Name'], ['phone', 'Phone'], ['caller_address', 'Caller address'], ['lon', 'Longitude'], ['lat', 'Latitude'], ['inc_name', 'Incident name'], ['comment', 'Comments']];
+export const LABELS = Object.fromEntries([...CHANGE_BOXES, ...CALL_BOXES, ...UNIT_BOXES].map(([k, l]) => [k, l]));
+// Extra facts kept with a call. Caller facts only go to units that are on the call.
+export const CALL_DETAILS = [['add_location', 'More about the location'], ['inc_name', 'Incident name'], ['caller_address', 'Caller address'], ['source', 'Source'], ['anonymous', 'Anonymous'], ['contact', 'Wants contact'], ['weapons', 'Weapons'], ['drugs', 'Drugs or alcohol'], ['agency', 'Agency'], ['service', 'Service'], ['group', 'Group'], ['area', 'Area'], ['district', 'District']];

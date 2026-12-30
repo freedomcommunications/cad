@@ -67,3 +67,20 @@ CREATE INDEX IF NOT EXISTS address_points_base ON address_points (base, num);
 -- yes: matched. no: didn't match, so it can't be dispatched. override: a dispatcher let it through, with a reason. unchecked: no address list was loaded.
 ALTER TABLE calls ADD COLUMN IF NOT EXISTS verified text NOT NULL DEFAULT 'unchecked' CHECK (verified IN ('yes','no','override','unchecked'));
 ALTER TABLE calls ADD COLUMN IF NOT EXISTS unverified_reason text NOT NULL DEFAULT '';
+-- Units log in and out of service. A logged-out unit is hidden from the lists and can't be dispatched.
+ALTER TABLE units ADD COLUMN IF NOT EXISTS on_duty boolean NOT NULL DEFAULT true;
+ALTER TABLE units ADD COLUMN IF NOT EXISTS status_note text NOT NULL DEFAULT '';
+ALTER TABLE statuses ADD COLUMN IF NOT EXISTS free_only boolean NOT NULL DEFAULT false;   -- can't be used while on a call
+-- How a call ended. Admins edit this list.
+CREATE TABLE IF NOT EXISTS dispositions (code text PRIMARY KEY CHECK (code ~ '^[A-Z0-9-]+$'), label text NOT NULL, active boolean NOT NULL DEFAULT true);
+-- More facts about calls and units, for call entry and searching. The unit's group, vehicle, radio and crew are copied onto
+-- each call, so old records stay right after a unit is changed.
+ALTER TABLE calls ADD COLUMN IF NOT EXISTS details jsonb NOT NULL DEFAULT '{}';
+ALTER TABLE units ADD COLUMN IF NOT EXISTS grp text NOT NULL DEFAULT '';
+ALTER TABLE units ADD COLUMN IF NOT EXISTS vehicle text NOT NULL DEFAULT '';
+ALTER TABLE units ADD COLUMN IF NOT EXISTS radio text NOT NULL DEFAULT '';
+ALTER TABLE call_units ADD COLUMN IF NOT EXISTS grp text NOT NULL DEFAULT '';
+ALTER TABLE call_units ADD COLUMN IF NOT EXISTS vehicle text NOT NULL DEFAULT '';
+ALTER TABLE call_units ADD COLUMN IF NOT EXISTS radio text NOT NULL DEFAULT '';
+ALTER TABLE call_units ADD COLUMN IF NOT EXISTS crew jsonb NOT NULL DEFAULT '[]';
+ALTER TABLE call_units ADD COLUMN IF NOT EXISTS assigned_by int REFERENCES users;

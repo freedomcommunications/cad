@@ -1,4 +1,5 @@
 import { $, h, api, fill, live, topbar, chip, time, since, askFields, logList, commandLine, store, inkOn, dialog } from './lib.js';
+import { CALL_DETAILS } from './search-boxes.js';
 import { createMap, savedMap, saveMap } from './map.js';
 let s = store.get('unitState'), map, tab = 'mine', online = true, detail = null, skew = 0, started = false, lastSync = store.get('mapSync', 0), sending = false, saving = '';
 let queue = store.get('queue', []);
@@ -61,7 +62,7 @@ function draw() {
   if (!u) return;
   fill($('.acts'), s.commands.filter((x) => (x.button && x !== noteCmd()) || x.actions.some((a) => a.do === 'create_call')).map((x) => h('button', { style: { background: x.color, color: inkOn(x.color) }, onclick: () => press(x) }, x.label)));
   if (tab === 'all') fill($('#view'), s.calls.length ? h('table', null, h('thead', null, h('tr', null, ['No.', 'Type', 'Address', 'Units', 'Age'].map((x) => h('th', null, x)))), h('tbody', null, s.calls.map((k) => h(`tr.pick${k === c ? '.on' : ''}`, { onclick: () => map?.go(k) }, h('td', null, h('b', null, k.short)), h('td', null, chip(k.type, s.types.find((t) => t.code === k.type).color)), h('td', null, k.address), h('td', null, k.units.map((id) => s.units.find((x) => x.id === id)?.callsign).join(' ') || (k.reopened ? 'Reopened' : 'Waiting')), h('td', null, since(k.created_at, now)))))) : h('p.empty', null, 'No open calls.'));
-  else fill($('#view'), c ? [h('div.stack', { style: { padding: '14px' } }, h('div.row', null, chip(s.types.find((t) => t.code === c.type).label, s.types.find((t) => t.code === c.type).color), h('span', null, `Priority ${c.priority}`), h('span.soft', null, `Call ${c.short}, received ${time(c.created_at)}`)), h('div.addr', null, c.address), c.verified === 'override' && h('div', null, h('span.tag.warn', null, 'Address unverified'), ` ${c.unverified_reason}`), c.verified === 'no' && h('div', null, h('span.tag.no', null, 'Address not verified')), c.cross_street && h('div', null, `Cross street: ${c.cross_street}`), (c.caller || c.phone) && h('div', null, 'Caller: ', c.caller, ' ', c.phone && h('a', { href: `tel:${c.phone}`, style: { color: 'inherit' } }, c.phone)), c.lat != null && h('div', null, h('button', { onclick: () => { map?.go(c); if (matchMedia('(max-width:800px)').matches) { tab = 'map'; document.body.classList.add('showmap'); draw(); } } }, 'Show on map'))), detail?.call.id === c.id && logList(detail.log)] : h('p.empty', null, "You're not on a call. New calls appear here on their own, or press New call to start one."),
+  else fill($('#view'), c ? [h('div.stack', { style: { padding: '14px' } }, h('div.row', null, chip(s.types.find((t) => t.code === c.type).label, s.types.find((t) => t.code === c.type).color), h('span', null, `Priority ${c.priority}`), h('span.soft', null, `Call ${c.short}, received ${time(c.created_at)}`)), h('div.addr', null, c.address), c.verified === 'override' && h('div', null, h('span.tag.warn', null, 'Address unverified'), ` ${c.unverified_reason}`), c.verified === 'no' && h('div', null, h('span.tag.no', null, 'Address not verified')), c.details.weapons && h('div', null, h('span.tag.no', null, 'Weapons'), ` ${c.details.weapons}`), c.cross_street && h('div', null, `Cross street: ${c.cross_street}`), CALL_DETAILS.filter(([k]) => k !== 'weapons' && c.details[k]).map(([k, l]) => h('div', null, `${l}: ${c.details[k]}`)), (c.caller || c.phone) && h('div', null, 'Caller: ', c.caller, ' ', c.phone && h('a', { href: `tel:${c.phone}`, style: { color: 'inherit' } }, c.phone)), c.lat != null && h('div', null, h('button', { onclick: () => { map?.go(c); if (matchMedia('(max-width:800px)').matches) { tab = 'map'; document.body.classList.add('showmap'); draw(); } } }, 'Show on map'))), detail?.call.id === c.id && logList(detail.log)] : h('p.empty', null, "You're not on a call. New calls appear here on their own, or press New call to start one."),
     h('div', { id: 'offmap', style: { padding: '14px' } }, mapCopy()));
 }
 const saved = {}, KINDS = [['basemap', 'street map'], ['satellite', 'satellite photos']];
@@ -80,7 +81,7 @@ async function getMap() {
 function start() {
   if (started) return; started = true;
   topbar($('.top'), { agency: s.agency, me: s.me, here: '/unit' });
-  commandLine($('.cmd'), { run: (line) => run({ line }), commands: () => s.commands });
+  commandLine($('.cmd'), { run, commands: () => s.commands, state: () => s });
   $('.notebox').addEventListener('submit', (e) => { e.preventDefault(); sendNote(); });
   $('#note').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendNote(); } });
   for (const [k] of KINDS) savedMap(k).then((m) => { saved[k] = m?.version; draw(); });

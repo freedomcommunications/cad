@@ -4,15 +4,12 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { WebSocketServer } from 'ws';
 import { q, one, pool, setup, getSettings, checkPassword, hashPassword } from './db.js';
-import { run, findCall, formatOf, Say } from './engine.js';
+import { run, findCall, logIn, formatOf, Say } from './engine.js';
 import * as admin from './admin.js';
 import * as maps from './maps.js';
 import * as addresses from './addresses.js';
+import { search } from './search.js';
 import * as updates from './updates.js';
-
-// "12 oak street" finds "12 Oak St" and "12 Oak Street", but not "112 Oak". Every word has to match the start of a word.
-const SAME = [['street', 'st'], ['road', 'rd'], ['avenue', 'ave', 'av'], ['drive', 'dr'], ['lane', 'ln'], ['court', 'ct'], ['boulevard', 'blvd'], ['highway', 'hwy'], ['route', 'rt', 'rte'], ['place', 'pl'], ['circle', 'cir'], ['north', 'n'], ['south', 's'], ['east', 'e'], ['west', 'w']];
-const addressWords = (s) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean).slice(0, 12).map((w) => { const g = SAME.find((x) => x.includes(w)); return g ? `\\m(${g.join('|')})\\M` : `\\m${w}`; });
 
 const VERSION = JSON.parse(await readFile(new URL('../package.json', import.meta.url))).version;
 const PUBLIC = path.resolve(import.meta.dirname, '../public');
@@ -56,8 +53,9 @@ const asWho = (me, wanted) => {
   throw new Deny(403, wanted === 'unit' ? "This login isn't set up for units." : 'Only dispatchers can open this.');
 };
 async function state(me, as) {
+  const dispos = await q('SELECT code, label FROM dispositions WHERE active ORDER BY code');
   const [units, calls, links, statuses, types, commands, settings] = await Promise.all([
-    q(`SELECT u.id,u.callsign,u.kind,u.status,u.status_at,u.lat,u.lon,u.loc_at, (SELECT string_agg(DISTINCT x.name, ', ') FROM sessions s JOIN users x ON x.id=s.user_id WHERE s.unit_id=u.id AND s.seen_at > now() - interval '2 minutes') AS crew FROM units u WHERE active ORDER BY sort, callsign`),
+    q(`SELECT u.id,u.callsign,u.kind,u.status,u.status_at,u.lat,u.lon,u.loc_at,u.on_duty,u.status_note, EXISTS (SELECT 1 FROM sessions s WHERE s.unit_id=u.id) AS signed, EXISTS (SELECT 1 FROM sessions s WHERE s.unit_id=u.id AND s.seen_at > now() - interval '2 minutes') AS linked, COALESCE(u.loc_at > now() - interval '5 minutes', false) AS gps, (SELECT string_agg(DISTINCT x.name, ', ') FROM sessions s JOIN users x ON x.id=s.user_id WHERE s.unit_id=u.id) AS crew FROM units u WHERE active AND (on_duty OR $1)  ORDER BY sort, callsign`, [as === 'dispatcher']),
     q(`SELECT c.*, EXISTS (SELECT 1 FROM call_units cu WHERE cu.call_id=c.id AND cu.cleared_at IS NOT NULL) AS worked FROM calls c WHERE status<>'closed' ORDER BY priority, created_at`),
     q(`SELECT cu.call_id, cu.unit_id FROM call_units cu WHERE cleared_at IS NULL`),
     q('SELECT * FROM statuses ORDER BY sort'), q('SELECT * FROM incident_types ORDER BY code'),
@@ -65,12 +63,12 @@ async function state(me, as) {
   ]);
   for (const c of calls) {
     c.units = links.filter((l) => l.call_id === c.id).map((l) => l.unit_id);
-    if (as === 'unit' && !c.units.includes(me.unit_id)) { delete c.caller; delete c.phone; }   // callback details only go to units on the call
+    if (as === 'unit' && !c.units.includes(me.unit_id)) { delete c.caller; delete c.phone; for (const k of ['caller_address', 'anonymous', 'contact', 'source']) delete c.details[k]; }   // callback details only go to units on the call
   }
   const mine = as === 'unit' ? await q(`SELECT u.id, u.callsign, u.kind, (SELECT string_agg(DISTINCT x.name, ', ') FROM sessions s JOIN users x ON x.id=s.user_id WHERE s.unit_id=u.id AND s.user_id<>$1 AND s.seen_at > now() - interval '2 minutes') AS crew FROM unit_access a JOIN units u ON u.id=a.unit_id WHERE a.user_id=$1 AND u.active ORDER BY u.sort, u.callsign`, [me.id]) : undefined;
   const rest = await mapInfo(settings);
   const waiting = as === 'unit' && !me.unit_id;           // nothing is shown until a unit is chosen
-  return { now: Date.now(), me: { name: me.name, roles: me.roles, unitId: me.unit_id }, as, units: waiting ? [] : units, calls: waiting ? [] : calls, statuses, types, myUnits: mine, agency: settings.agency, map: rest,
+  return { now: Date.now(), me: { name: me.name, roles: me.roles, unitId: me.unit_id }, as, units: waiting ? [] : units, calls: waiting ? [] : calls, statuses, types, dispos, myUnits: mine, agency: settings.agency, map: rest,
     commands: commands.map((c) => ({ ...c, format: formatOf(c, as === 'unit') })) };
 }
 async function mapInfo(settings) {
@@ -85,21 +83,6 @@ async function callDetail(id, me, as) {
   const log = await q(`SELECT l.id, l.at, l.received_at, l.text, u.callsign, x.name AS by FROM call_log l LEFT JOIN units u ON u.id=l.unit_id LEFT JOIN users x ON x.id=l.user_id WHERE call_id=$1 ORDER BY l.at, l.id`, [id]);
   return { call, units, log, statuses: await q('SELECT code,label,color,sort FROM statuses ORDER BY sort') };
 }
-async function search(p, me, as) {
-  const w = [], a = [];
-  const add = (sql, v) => { a.push(v); w.push(sql.replaceAll('?', `$${a.length}`)); };
-  if (as === 'unit') add('EXISTS (SELECT 1 FROM call_units cu WHERE cu.call_id=c.id AND cu.unit_id=?)', me.unit_id);
-  const text = (p.get('q') ?? '').trim();
-  if (text) add(`(c.number ILIKE ? OR c.address ILIKE ? OR c.caller ILIKE ? OR c.phone ILIKE ? OR t.label ILIKE ? OR EXISTS (SELECT 1 FROM call_log l WHERE l.call_id=c.id AND l.text ILIKE ?))`, `%${text.replace(/[\\%_]/g, '\\$&')}%`);
-  for (const w of addressWords(p.get('address') ?? '')) add(`(c.address || ' ' || c.cross_street) ~* ?`, w);
-  if (p.get('type')) add('c.type=?', p.get('type'));
-  if (p.get('unit')) add('EXISTS (SELECT 1 FROM call_units cu JOIN units u ON u.id=cu.unit_id WHERE cu.call_id=c.id AND u.callsign=?)', p.get('unit'));
-  for (const [k, op] of [['from', '>='], ['to', '<']]) { const d = new Date(p.get(k) ?? NaN); if (!isNaN(d)) add(`c.created_at ${op} ?`, d); }
-  return q(`SELECT c.id,c.number,c.type,t.label AS type_label,c.priority,c.address,c.status,c.disposition,c.created_at,c.closed_at,
-    (SELECT string_agg(DISTINCT u.callsign, ' ') FROM call_units cu JOIN units u ON u.id=cu.unit_id WHERE cu.call_id=c.id) AS units
-    FROM calls c JOIN incident_types t ON t.code=c.type ${w.length ? `WHERE ${w.join(' AND ')}` : ''} ORDER BY c.id DESC LIMIT 200`, a);
-}
-
 // ---------- routes ----------
 async function body(req) {
   if (!/^application\/json/.test(req.headers['content-type'] ?? '')) throw new Deny(415, 'Expected JSON.');
@@ -120,7 +103,7 @@ async function api(req, res, url) {
   if (a === 'signon' && m === 'POST') {
     const { unitId } = await body(req);
     if (unitId != null && !(await one('SELECT 1 FROM unit_access a JOIN units u ON u.id=a.unit_id WHERE a.user_id=$1 AND a.unit_id=$2 AND u.active', [me.id, unitId]))) throw new Deny(403, "You don't have access to that unit.");
-    await q('UPDATE sessions SET unit_id=$2 WHERE token=$1', [me.token, unitId ?? null]); changed(); return {};
+    await q('UPDATE sessions SET unit_id=$2 WHERE token=$1', [me.token, unitId ?? null]); if (unitId != null) await logIn(unitId, pool); changed(); return {};
   }
   if (a === 'command' && m === 'POST') {
     const x = await body(req), as = asWho(me, x.as);

@@ -25,7 +25,7 @@ Push your changes, then push a tag like `v1.0.1`. GitHub tests it, builds it and
 1. **Admin, Map:** choose your state and county, then Download county. This gets the street map, satellite photos and address list.
 2. **Admin, Units:** add your units.
 3. **Admin, Users:** add logins and choose roles. Then approve people for each unit, here or under **Units**. After signing in, crews are asked which unit they're on and only see the ones they're approved for.
-4. **Dispatch:** new units start out of service, so make one available with `AV M1`.
+4. **Dispatch:** units start logged out. Log one in with `L M1`, or have its crew sign on.
 
 ## Commands it starts with
 
@@ -40,11 +40,14 @@ Change any of these, or add your own, under Admin, Commands. Units leave out the
 | `TR M1 General Hospital, 1200` | Transport, with destination and starting mileage |
 | `TA M1 1207` | At destination, with ending mileage |
 | `AV M1` | Available, clears the unit from its call. The call closes when its last unit clears |
-| `BSY M1 fuel` / `OOS M1 repair` | Busy / out of service |
+| `L M1` | Log a unit in. It shows in the list, available |
+| `LO M1` | Log a unit out. If its crew is signed on, send it twice to force them out |
+| `UAD M1 fuel` | Unable to dispatch, moves the unit to the Busy list. `AV M1` brings it back |
+| `OOS M1 repair` | Out of service |
 | `M .12 gate code 44` or `M EMA1 gate code 44` | Add a note to call 12, or to the call EMA1 is on. `N` works too |
-| `PRI .12 1`, `TYP .12 MVA`, `ADR .12 9 Elm St` | Change priority, type or address |
+| `CHG .12` or `CHG EMA1` | Change a call. Boxes open with what's there now: address, type, priority and the rest. One line works too: `CHG .12 50 Birch Rd, MVA, 1` |
 | `UV .12 Out of county` | Unverify an address, so the call can be dispatched anyway |
-| `X .12 Transported` | Close a call |
+| `C .12 TRN went by EMA1` | Close a call with a dispo and an optional comment. Set up dispos under Admin, Dispositions |
 | `RO .12` | Reopen a closed call. It goes to Pending calls, marked Reopened |
 | `IHQ .12` | Pull up a call by number, open or closed |
 | `IHQ 12 Oak St` | Find every call at an address |
@@ -55,7 +58,10 @@ Double-click a call and `D .12` is typed for you, along with any units you've pi
 Put a dot before the call number to be exact. If a call is selected, you can leave its number out.
 Add dates to `IHQ` or `UHQ` to narrow them: `IHQ 12 Oak St from 12/1 to 12/15`, `UHQ EMA1 12/15` for one day, `UHQ EMA1 from 12/1` for everything since. Leave the year off for the most recent one. `today` and `yesterday` work too.
 `IHQ` and `UHQ` open in a message window you can move and resize, so the call you're working stays put. Esc closes it.
-Keys: F2 starts a new call, Esc jumps to the command line, the up arrow brings back earlier commands, `?` lists commands.
+**Tab boxes:** type a command and press Tab to get a box for each part, such as `C`, Tab, call number, Tab, dispo, Tab, comment. `IHQ` opens boxes for dates, type, location, caller, phone, dispo, priority, comments and more, and `UHQ` for unit, dates, group, crew, vehicle and radio. Fill in only the ones you need. Enter sends, Esc goes back.
+Logged-out units don't show in the unit list. `M` means the crew is signed on from the website or an app, and `*` means it's also sending GPS.
+**Call entry:** press New call or F2. It's a window you can move, and the command line keeps working while it's open. It warns you if there's already an open call at that address.
+Keys: F2 opens call entry, Esc jumps to the command line, the up arrow brings back earlier commands, `?` lists commands.
 
 ## Good to know
 

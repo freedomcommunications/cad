@@ -16,6 +16,13 @@ function read(text, today, after) {
   for (const k of tries) { const d = iso(from + k, +m[1], +m[2]); if (d && (after ? d >= after : d <= today)) return d; }
   return null;
 }
+/** Dates typed into separate From and To boxes. */
+export function boxDates(from, to, today) {
+  const out = {}; from = String(from ?? '').trim(); to = String(to ?? '').trim();
+  if (from) { out.from = read(from, today); if (!out.from) return { error: `I can't read the date ${from}.` }; }
+  if (to) { out.to = read(to, today, out.from); if (!out.to) return { error: `I can't read the date ${to}.` }; }
+  return out.from && out.to && out.to < out.from ? { error: 'The From date is after the To date.' } : out;
+}
 export function takeDates(line, today) {
   const m = RANGE.exec(line);
   if (!m) { const odd = /\s(?:from|to|on)\s+(\d\S*)\s*$/i.exec(line); return odd && /[/-]/.test(odd[1]) ? { error: `I can't read the date ${odd[1]}.` } : { rest: line }; }

@@ -1,11 +1,12 @@
 // The command engine. Typed commands and buttons both end up in run(), so they always behave the same.
 import { q, one, tx, getSettings } from './db.js';
 import { verify, loaded } from './addresses.js';
-import { takeDates } from './dates.js';
+import { CALL_BOXES, UNIT_BOXES, CALL_DETAILS } from '../public/search-boxes.js';
+import { takeDates, boxDates } from './dates.js';
 
 export class Say extends Error { constructor(m, extra) { super(m); this.extra = extra; } }                       // a message meant for the person at the screen
-export const FIELD_TYPES = ['unit', 'units', 'call', 'target', 'type', 'priority', 'text', 'number'];
-export const ACTIONS = ['create_call', 'assign', 'set_status', 'log', 'set_field', 'close_call', 'reopen_call', 'open_call', 'search_calls', 'print_call', 'unverify'];
+export const FIELD_TYPES = ['unit', 'units', 'call', 'target', 'type', 'dispo', 'priority', 'text', 'number'];
+export const ACTIONS = ['create_call', 'assign', 'set_status', 'log', 'set_field', 'close_call', 'reopen_call', 'open_call', 'search_calls', 'print_call', 'unverify', 'unit_login', 'unit_logout', 'change_call'];
 const SETTABLE = ['priority', 'type', 'address', 'cross_street', 'caller', 'phone'];
 
 /** The command word: everything up to a space or a dot, so "D .12" and "D.12" both start with D. */
@@ -14,6 +15,10 @@ export const formatOf = (cmd, isUnit) => [cmd.code, ...cmd.fields
   .filter((f) => !(isUnit && (f.type === 'unit' || f.type === 'call')))
   .map((f) => (f.type === 'target' ? '[unit or .call number]' : f.type === 'call' ? '.<call number>' : f.required ? `<${f.label.toLowerCase()}>` : `[${f.label.toLowerCase()}]`)), ...(looksUp(cmd) ? ['[from date]', '[to date]'] : [])].join(' ');
 
+/** Puts a unit in service and available. Used by L, and when a crew signs on from the website. */
+export async function logIn(unitId, c) {
+  await q(`UPDATE units SET on_duty=true, status=COALESCE((SELECT code FROM statuses WHERE available ORDER BY sort LIMIT 1), status), status_at=now(), status_note='' WHERE id=$1 AND NOT on_duty`, [unitId], c);
+}
 export async function findCall(token, c, openOnly = false) {
   const t = String(token).replace(/^[#.]/, '');
   if (/^\d{4}-\d{1,6}$/.test(t)) return one(`SELECT * FROM calls WHERE number=$1`, [t.slice(0, 5) + t.slice(5).padStart(6, '0')], c);
@@ -25,6 +30,17 @@ export async function findCall(token, c, openOnly = false) {
 // Searching the history has to find units that have since been retired; everything else only works on units in use.
 const looksUp = (cmd) => cmd.actions.length > 0 && cmd.actions.every((a) => a.do === 'search_calls');
 
+const changes = (cmd) => cmd.actions.some((a) => a.do === 'change_call');
+/** "CHG .12 50 Birch Rd, MVA, 1": after the call or unit, each part is a type if it's a type code, a priority if it's 1 to 9, and otherwise the address. */
+async function parseChange(line, cmd, ctx, c) {
+  const types = new Set((await q('SELECT code FROM incident_types WHERE active', [], c)).map((t) => t.code)), short = (w) => /^[1-9]$/.test(w) || types.has(w.toUpperCase());
+  const m = /^([^\s.]+)\s+(\d{1,6})((?:[\s,]+\S+)*)\s*$/.exec(line.trim());
+  if (m && m[3].split(/[\s,]+/).filter(Boolean).every(short)) line = `${m[1]} .${m[2]}${m[3]}`;                    // "CHG 12 MVA" is call 12, not an address
+  const got = await parse(line, { ...cmd, fields: [cmd.fields.find((f) => f.type === 'target') ?? cmd.fields[0], { key: 'rest', type: 'text', label: 'changes' }] }, ctx, c), out = { ...got }; delete out.rest;
+  const set = (k, x) => { if (out[k]) throw new Say(`There are two ${k === 'type' ? 'types' : k === 'priority' ? 'priorities' : 'addresses'} in that. Format: ${formatOf(cmd)}`); out[k] = x; };
+  for (const part of (got.rest ?? '').split(',').map((x) => x.trim()).filter(Boolean)) { const w = part.split(/\s+/); if (w.every(short)) for (const x of w) set(/^\d$/.test(x) ? 'priority' : 'type', x); else set('address', part); }
+  return out;
+}
 async function parse(line, cmd, ctx, c) {
   const isUnit = ctx.as === 'unit';
   let rest = line.trim().replace(/^[^\s.]+\s*/, '');
@@ -109,6 +125,10 @@ async function attempt(ctx, input) {
   }
 }
 
+// The first LO for a unit whose crew is signed on only warns. The same dispatcher sending it again forces them out.
+const warned = new Map();
+const FORCE_WITHIN = 120e3, TOO_FAST = 400;             // a bounced or held-down Enter key doesn't count as the second time
+
 async function execute(ctx, input, c) {
   const isUnit = ctx.as === 'unit';
   const age = Math.min(Math.max(Number(input.ageMs) || 0, 0), 12 * 3600e3);
@@ -130,12 +150,16 @@ async function execute(ctx, input, c) {
       throw new Say(`${cmd.label} wasn't applied: ${self.callsign}'s call changed while this device was offline.`);
   }
   let dates = {};
-  if (input.line && looksUp(cmd)) {
+  if (looksUp(cmd)) {
     const today = /^\d{4}-\d\d-\d\d$/.test(input.today ?? '') ? input.today : now.toLocaleDateString('en-CA');
-    dates = takeDates(input.line, today); if (dates.error) throw new Say(`${dates.error} Try 12/1 or 12/1/2026.`);
-    input = { ...input, line: dates.rest };
+    dates = input.line ? takeDates(input.line, today) : boxDates(input.args?.from, input.args?.to, today); if (dates.error) throw new Say(`${dates.error} Try 12/1 or 12/1/2026.`);
+    if (input.line) input = { ...input, line: dates.rest };
   }
-  const raw = input.line ? await parse(input.line, cmd, ctx, c) : { ...(input.args ?? {}) };
+  const raw = input.line ? await (changes(cmd) ? parseChange : parse)(input.line, cmd, ctx, c) : { ...(input.args ?? {}) };
+
+  // The extra IHQ and UHQ boxes. Any one of them is enough to search on.
+  const extra = {}; let boxed = false;
+  if (looksUp(cmd) && !input.line) for (const [k] of cmd.fields.some((f) => f.key === 'unit') ? UNIT_BOXES : CALL_BOXES) { const x = String(raw[k] ?? '').trim().slice(0, 300); if (x && k !== 'from' && k !== 'to') { extra[k] = x; if (k !== 'address' && k !== 'unit') boxed = true; } }
 
   // Turn what was typed into real units, calls and types.
   const v = {}; let aimed = null;                     // aimed: the unit named in "M EMA1 ..."
@@ -166,9 +190,14 @@ async function execute(ctx, input, c) {
       const t = await one('SELECT * FROM incident_types WHERE code=$1 AND active', [String(x).toUpperCase()], c);
       if (!t) throw new Say(`There's no incident type ${String(x).toUpperCase()}.`);
       x = t.code;
+    } else if (f.type === 'dispo' && x) {
+      const list = await q('SELECT * FROM dispositions WHERE active ORDER BY code', [], c), t = String(x).toLowerCase(), m = list.find((y) => y.code.toLowerCase() === t) ?? list.find((y) => y.label.toLowerCase() === t);
+      if (!m) throw new Say(`${String(x).toUpperCase()} isn't a dispo. Use one of: ${list.map((y) => y.code).join(', ')}.`);
+      x = m.label;
     } else if (f.type === 'priority' && x) { if (!/^[1-9]$/.test(x)) throw new Say('Priority has to be 1 to 9.'); x = Number(x); }
     else if (f.type === 'number' && x) { if (!/^\d+(\.\d+)?$/.test(x)) throw new Say(`${f.label} has to be a number.`); }
     else if (x) x = String(x).slice(0, 4000);
+    if (!x && boxed) continue;
     if (f.type === 'text' && !x && (dates.from || dates.to)) continue;      // dates alone list every call in that range
     if (f.required && (x === undefined || x === null || x === '')) throw new Say(f.type === 'call' ? `Which call? Select one or type its number. ${fmt()}` : `Missing: ${f.label.toLowerCase()}. ${fmt()}`);
     v[f.key] = x;
@@ -178,8 +207,10 @@ async function execute(ctx, input, c) {
   const callField = cmd.fields.find((f) => f.type === 'call' || f.type === 'target');
   let call = callField ? v[callField.key] : null;
   const lines = [];                                     // what gets reported back
-  let openCall, printCall, search;
+  let openCall, printCall, search, fixing;
   const settings = await getSettings(c);
+  // "AV EMA1 TRN" can use a dispo code too; anything else typed there is kept as it is.
+  if (v.disposition && cmd.fields.some((f) => f.key === 'disposition' && f.type === 'text')) v.disposition = (await one('SELECT label FROM dispositions WHERE active AND (lower(code)=lower($1) OR lower(label)=lower($1))', [v.disposition], c))?.label ?? v.disposition;
   const current = (u) => one(`SELECT cu.*, k.short, k.number FROM call_units cu JOIN calls k ON k.id=cu.call_id WHERE cu.unit_id=$1 AND cu.cleared_at IS NULL`, [u.id], c);
   const write = (callId, unitId, text, when = at) => q('INSERT INTO call_log (call_id,unit_id,user_id,at,text) VALUES ($1,$2,$3,$4,$5)', [callId, unitId, ctx.user.id, when, text], c);
   const needOpen = (k) => { if (!k) throw new Say(`Which call? ${fmt()}`); if (k.status === 'closed') throw new Say(`Call ${k.short} is closed. Reopen it first.`); return k; };
@@ -190,14 +221,21 @@ async function execute(ctx, input, c) {
   const listed = await loaded(c), strict = listed && settings.require_verify !== false;
   const REASON = 'Unverified address let through';
 
+  const crewOf = async (u) => q('SELECT DISTINCT x.username, x.name FROM sessions s JOIN users x ON x.id=s.user_id WHERE s.unit_id=$1 ORDER BY 1', [u.id], c);
+  const attach = async (k, u) => q('INSERT INTO call_units (call_id,unit_id,assigned_at,assigned_by,grp,vehicle,radio,crew) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [k.id, u.id, at, ctx.user.id, u.grp, u.vehicle, u.radio, JSON.stringify(await crewOf(u))], c);
+
   async function setStatus(u, s, extra) {
+    if (!u.on_duty) throw new Say(`${u.callsign} is logged out. Log it in with L ${u.callsign}.`);
     const cu = await current(u);
+    if (s.free_only && cu) throw new Say(`${u.callsign} is on call ${cu.short}. Clear it first.`);
     if (s.needs_call && !cu) throw new Say(`${u.callsign} isn't on a call, so it can't be ${s.label.toLowerCase()}.`);
     // A late report can't be stamped earlier than the assignment it belongs to.
     const when = cu && at < cu.assigned_at ? cu.assigned_at : at;
-    await q('UPDATE units SET status=$2, status_at=$3 WHERE id=$1', [u.id, s.code, when], c);
+    await q('UPDATE units SET status=$2, status_at=$3, status_note=$4 WHERE id=$1', [u.id, s.code, when, extra ?? ''], c);
     if (cu) {
       await q(`UPDATE call_units SET times = jsonb_build_object($2::text, $3::text) || times ${s.clears_call ? ', cleared_at=$4' : ''} WHERE id=$1`, [cu.id, s.code, when.toISOString(), ...(s.clears_call ? [when] : [])], c);
+      const now_on = await crewOf(u), all = [...cu.crew, ...now_on.filter((x) => !cu.crew.some((y) => y.username === x.username))];   // anyone who joined partway through
+      if (all.length > cu.crew.length) await q('UPDATE call_units SET crew=$2 WHERE id=$1', [cu.id, JSON.stringify(all)], c);
       await write(cu.call_id, u.id, `${s.label}${extra ? `: ${extra}` : ''}`, when);
       if (s.clears_call && !(await one('SELECT 1 FROM call_units WHERE call_id=$1 AND cleared_at IS NULL', [cu.call_id], c))) {
         const k = await one('SELECT * FROM calls WHERE id=$1', [cu.call_id], c);
@@ -223,8 +261,8 @@ async function execute(ctx, input, c) {
       const year = (await one('SELECT extract(year FROM now())::int AS y', [], c)).y;
       const { n } = await one('INSERT INTO call_counter VALUES ($1,1) ON CONFLICT (year) DO UPDATE SET n=call_counter.n+1 RETURNING n', [year], c);
       const pri = /^[1-9]$/.test(x.priority ?? '') ? Number(x.priority) : type.priority;
-      call = await one(`INSERT INTO calls (number,short,type,priority,address,cross_street,lat,lon,caller,phone,created_by,created_at,verified,unverified_reason) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING *`,
-        [`${year}-${String(n).padStart(6, '0')}`, n, v.type, pri, v.address, str('cross_street'), pos[1], pos[0], str('caller'), str('phone'), ctx.user.id, at, verified, verified === 'override' ? reason : ''], c);
+      call = await one(`INSERT INTO calls (number,short,type,priority,address,cross_street,lat,lon,caller,phone,created_by,created_at,verified,unverified_reason,details) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *`,
+        [`${year}-${String(n).padStart(6, '0')}`, n, v.type, pri, v.address, str('cross_street'), pos[1], pos[0], str('caller'), str('phone'), ctx.user.id, at, verified, verified === 'override' ? reason : '', JSON.stringify(Object.fromEntries(CALL_DETAILS.map(([k]) => [k, str(k)]).filter(([, x]) => x)))], c);
       await write(call.id, isUnit ? self.id : null, `${isUnit ? 'Call created in the field' : 'Call received'}: ${type.label}, ${v.address}`);
       if (verified === 'override') await write(call.id, null, `${REASON}: ${reason}`);
       if (v.notes) await write(call.id, isUnit ? self.id : null, v.notes);
@@ -233,7 +271,7 @@ async function execute(ctx, input, c) {
       else if (await current(self)) lines.push('waiting for dispatch, because you are still on another call');
       else {                                            // a crew that creates a call goes straight onto it
         const s = await status(a.status ?? 'ONS');
-        await q('INSERT INTO call_units (call_id,unit_id,assigned_at) VALUES ($1,$2,$3)', [call.id, self.id, at], c);
+        await attach(call, self);
         await q(`UPDATE calls SET status='active' WHERE id=$1`, [call.id], c);
         await setStatus(self, s);
       }
@@ -245,9 +283,10 @@ async function execute(ctx, input, c) {
       for (const u of units) {
         const cu = await current(u);
         if (cu) throw new Say(cu.call_id === call.id ? `${u.callsign} is already on call ${call.short}.` : `${u.callsign} is on call ${cu.short}. Clear it first.`);
+        if (!u.on_duty) throw new Say(`${u.callsign} is logged out. Log it in with L ${u.callsign}.`);
         const now_s = await status(u.status);
         if (!now_s.available) throw new Say(`${u.callsign} is ${now_s.label.toLowerCase()}. Make it available first.`);
-        await q('INSERT INTO call_units (call_id,unit_id,assigned_at) VALUES ($1,$2,$3)', [call.id, u.id, at], c);
+        await attach(call, u);
         await setStatus(u, s);
       }
       await q(`UPDATE calls SET status='active' WHERE id=$1`, [call.id], c);
@@ -278,15 +317,48 @@ async function execute(ctx, input, c) {
       }
       await write(call.id, null, `Changed ${name} from ${call[a.field] || 'blank'} to ${val}`);
       lines.push(`Call ${call.short} ${name} is now ${val}`);
+    } else if (a.do === 'change_call') {
+      needOpen(call); const was = call.priority, did = [], args = input.line ? raw : input.args ?? {}, note = async (name, from, to) => { await write(call.id, null, `Changed ${name} from ${from || 'blank'} to ${to || 'blank'}`); did.push(name); };
+      const has = (k) => Object.hasOwn(args, k) && args[k] !== undefined, clean = (k) => String(args[k] ?? '').trim().slice(0, 300), pos = ['lat', 'lon'].filter(has);
+      let fix = null;
+      if (pos.length) {                                 // checked before anything is saved
+        const [la, lo] = ['lat', 'lon'].map((k) => (has(k) ? clean(k) : String(call[k] ?? '')));
+        if (!la || !lo || !(Math.abs(Number(la)) <= 90) || !(Math.abs(Number(lo)) <= 180)) throw new Say('Latitude and longitude both have to be numbers, like 39.98 and -83.00.');
+      }
+      if (v.type && v.type !== call.type) { await q('UPDATE calls SET type=$2 WHERE id=$1', [call.id, v.type], c); await note('type', call.type, v.type); }
+      if (v.priority && v.priority !== was) { await q('UPDATE calls SET priority=$2 WHERE id=$1', [call.id, v.priority], c); await note('priority', was, v.priority); }
+      if (v.address && (v.address !== call.address || call.verified === 'no' || args.pick || args.unverify)) {
+        const reason = clean('unverify'), k = await verify(v.address, { pick: args.pick, c }), good = k.state === 'yes' ? k.match : null;
+        // A good address is never swapped for one that doesn't check out. The rest of the change still goes through.
+        if (strict && !good && !reason) fix = { message: k.message, address: v.address };
+        else {
+          const to = good?.label ?? v.address, keep = !good && to === call.address;
+          await q('UPDATE calls SET address=$2, lat=$3, lon=$4, verified=$5, unverified_reason=$6 WHERE id=$1', [call.id, to, good?.lat ?? (keep ? call.lat : null), good?.lon ?? (keep ? call.lon : null), good ? 'yes' : reason ? 'override' : listed ? 'no' : 'unchecked', good ? '' : reason], c);
+          if (to !== call.address) await note('address', call.address, to); if (!good && reason) { await write(call.id, null, `${REASON}: ${reason}`); if (!did.includes('address')) did.push('address'); }
+        }
+      }
+      if (pos.length) { const [la, lo] = ['lat', 'lon'].map((k) => (has(k) ? Number(clean(k)) : call[k])); if (la !== call.lat || lo !== call.lon) { await q('UPDATE calls SET lat=$2, lon=$3 WHERE id=$1', [call.id, la, lo], c); await note('map position', call.lat === null ? '' : `${call.lat}, ${call.lon}`, `${la}, ${lo}`); } }
+      for (const k of ['cross_street', 'caller', 'phone']) if (has(k) && clean(k) !== call[k]) { await q(`UPDATE calls SET ${k}=$2 WHERE id=$1`, [call.id, clean(k)], c); await note(k === 'cross_street' ? 'cross street' : k === 'caller' ? 'caller name' : 'phone', call[k], clean(k)); }
+      for (const [k, name] of CALL_DETAILS) if (has(k) && clean(k) !== (call.details[k] ?? '')) { await q(`UPDATE calls SET details = CASE WHEN $3='' THEN details - $2::text ELSE details || jsonb_build_object($2::text, $3::text) END WHERE id=$1`, [call.id, k, clean(k)], c); await note(name.toLowerCase(), call.details[k], clean(k)); }
+      if (clean('comment')) { await write(call.id, null, clean('comment').slice(0, 4000)); did.push('comments'); }
+      if (!did.length && !fix) throw new Say(`Nothing was different on call ${call.short}, so nothing changed.`);
+      if (did.length) lines.push(`Call ${call.short} changed: ${did.join(', ')}`);
+      if (fix) { if (!did.length) throw new Say(`Address not changed. ${fix.message}`, { fixAddress: call.id, address: fix.address }); lines.push(`address not changed. ${fix.message}`); fixing = { fixAddress: call.id, address: fix.address }; }
     } else if (a.do === 'close_call') {
+      // A call that closed by itself has no dispo yet, so C can still add one.
+      if (call?.status === 'closed' && !call.disposition && v.disposition) {
+        await q('UPDATE calls SET disposition=$2 WHERE id=$1', [call.id, v.disposition], c); if (v.comment) await write(call.id, null, v.comment);
+        await write(call.id, null, `Dispo added: ${v.disposition}`); lines.push(`Call ${call.short} was already closed. Dispo is now ${v.disposition}`); continue;
+      }
       needOpen(call);
       const free = await one('SELECT * FROM statuses WHERE available AND clears_call ORDER BY sort LIMIT 1', [], c);
       for (const u of await q('SELECT u.* FROM units u JOIN call_units cu ON cu.unit_id=u.id WHERE cu.call_id=$1 AND cu.cleared_at IS NULL', [call.id], c)) {
         if (!free) throw new Say('No status is marked as both available and clears the call. Fix it on the admin page.');
-        await q('UPDATE units SET status=$2, status_at=$3 WHERE id=$1', [u.id, free.code, at], c);
+        await q(`UPDATE units SET status=$2, status_at=$3, status_note='' WHERE id=$1`, [u.id, free.code, at], c);
         await q('UPDATE call_units SET cleared_at=$2, times=jsonb_build_object($3::text,$4::text)||times WHERE unit_id=$1 AND cleared_at IS NULL', [u.id, at, free.code, at.toISOString()], c);
         await write(call.id, u.id, free.label);
       }
+      if (v.comment) await write(call.id, null, v.comment);
       await close(call, v.disposition); lines.push(`Call ${call.short} closed`);
     } else if (a.do === 'reopen_call') {
       if (call?.status !== 'closed') throw new Say(call ? `Call ${call.short} is already open.` : `Which call? ${fmt()}`);
@@ -295,14 +367,34 @@ async function execute(ctx, input, c) {
       openCall = call.id; lines.push(`Call ${call.short} reopened`);
     } else if (a.do === 'search_calls') {
       // "IHQ 12" is a call number; "IHQ 12 Oak" is an address.
-      if (!dates.from && !dates.to && /^([.#]?\d{1,6}|\d{4}-\d{1,6})$/.test(v.address ?? '')) {
+      if (Object.keys(extra).length === 1 && extra.callno && !dates.from && !dates.to && !(v.address)) v.address = extra.callno;
+      if (!dates.from && !dates.to && (!boxed || v.address === extra.callno) && /^([.#]?\d{1,6}|\d{4}-\d{1,6})$/.test(v.address ?? '')) {
         const k = await findCall(v.address, c);
         if (!k) throw new Say(`There's no call ${v.address}. To search by address, add the street name.`);
         search = { callId: k.id }; lines.push(`Call ${k.short}${k.status === 'closed' ? ', closed' : ''}`); continue;
       }
-      search = { address: v.address ?? '', unit: units[0]?.callsign ?? '', from: dates.from ?? '', to: dates.to ?? '' };
-      if (!search.address && !search.unit && !dates.from && !dates.to) throw new Say(`Search for what? ${fmt()}`);
+      if (extra.type && !(await one('SELECT 1 FROM incident_types WHERE lower(code)=lower($1) OR lower(label)=lower($1)', [extra.type], c))) throw new Say(`There's no incident type ${extra.type.toUpperCase()}.`);
+      search = { ...extra, address: v.address ?? '', unit: units[0]?.callsign ?? '', from: dates.from ?? '', to: dates.to ?? '' };
+      if (!search.address && !search.unit && !dates.from && !dates.to && !boxed) throw new Say(`Search for what? ${fmt()}`);
       lines.push(`Calls ${[search.address && `at ${search.address}`, search.unit && `for ${search.unit}`].filter(Boolean).join(' ')}`);
+    } else if (a.do === 'unit_login') {
+      if (!units.length) throw new Say(`Which unit? ${fmt()}`);
+      for (const u of units) { if (u.on_duty) throw new Say(`${u.callsign} is already logged in.`); await logIn(u.id, c); warned.delete(`${ctx.user.id}|${u.id}`); lines.push(`${u.callsign} logged in`); }
+    } else if (a.do === 'unit_logout') {
+      if (!units.length) throw new Say(`Which unit? ${fmt()}`);
+      const ask = [];
+      for (const u of units) {
+        if (!u.on_duty) throw new Say(`${u.callsign} is already logged out.`);
+        const cu = await current(u); if (cu) throw new Say(`${u.callsign} is on call ${cu.short}. Clear it first.`);
+        const crew = (await q('SELECT DISTINCT x.name FROM sessions s JOIN users x ON x.id=s.user_id WHERE s.unit_id=$1 ORDER BY 1', [u.id], c)).map((x) => x.name), key = `${ctx.user.id}|${u.id}`, since = Date.now() - (warned.get(key) ?? 0);
+        if (crew.length && (since > FORCE_WITHIN || since < TOO_FAST)) { if (since > FORCE_WITHIN) warned.set(key, Date.now()); ask.push(`${u.callsign} is signed on (${crew.join(', ')})`); }
+      }
+      if (ask.length) throw new Say(`${ask.join(' and ')}. Send LO again to force ${ask.length > 1 ? 'them' : 'it'} out.`);
+      for (const u of units) {
+        const off = await one('SELECT code FROM statuses WHERE NOT available AND NOT needs_call AND NOT free_only ORDER BY sort DESC LIMIT 1', [], c) ?? { code: u.status };
+        await q(`UPDATE units SET on_duty=false, status=$2, status_at=$3, status_note='' WHERE id=$1`, [u.id, off.code, at], c);
+        const n = (await c.query('UPDATE sessions SET unit_id=NULL WHERE unit_id=$1', [u.id])).rowCount; warned.delete(`${ctx.user.id}|${u.id}`); lines.push(`${u.callsign} logged out${n ? ', crew signed off' : ''}`);
+      }
     } else if (a.do === 'unverify') {
       needOpen(call); const why = v.reason || v.note; if (!why) throw new Say(`Give a reason. ${fmt()}`);
       await q(`UPDATE calls SET verified='override', unverified_reason=$2 WHERE id=$1`, [call.id, why], c);
@@ -310,5 +402,5 @@ async function execute(ctx, input, c) {
     } else if (a.do === 'print_call') { if (!call) throw new Say(`Which call? ${fmt()}`); printCall = call.id; lines.push(`Printing call ${call.short}`); }
     else if (a.do === 'open_call') { if (!call) throw new Say(`Which call? ${fmt()}`); openCall = call.id; }
   }
-  return { message: [...new Set(lines)].join(', ') || cmd.label, openCall, printCall, search };
+  return { message: [...new Set(lines)].join(', ') || cmd.label, openCall, printCall, search, ...fixing };
 }

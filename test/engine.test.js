@@ -12,6 +12,7 @@ before(async () => {
   const u = await one(`INSERT INTO users (username,name,pass) VALUES ('t','Tess',$1) RETURNING *`, [hashPassword('password1')]);
   for (const c of ['M1', 'E1', '7']) await q(`INSERT INTO units (callsign,status) VALUES ($1,'AV')`, [c]);
   [M1, E1] = await q('SELECT * FROM units ORDER BY id');
+  await q(`INSERT INTO dispositions VALUES ('DONE','Done')`);
   D = (line, callId) => run({ user: u, as: 'dispatcher', callId }, typeof line === 'string' ? { line } : line);
   U = (line, x = {}, unit = M1) => run({ user: u, as: 'unit', unitId: unit.id }, { line, ...x });
 });
@@ -158,5 +159,50 @@ test('address checking', async () => {
   // the county's own list
   assert.match((await loadCsv('a,b\n1,2')).error, /missing: house number/); assert.deepEqual(await loadCsv('LON,LAT,NUMBER,STREET,CITY\n-82.9705,39.9841,50,"Birch Road",Columbus\n,,5,X,\n'), { added: 1, skipped: 1 }); const e = await verify('50 Birch Rd'); assert.deepEqual([e.state, e.match.lat, e.match.exact], ['yes', 39.9841, true]);
   await q('DELETE FROM streets'); await q('DELETE FROM address_points');
+});
+test('L, LO and UAD', async () => {
+  await q(`UPDATE units SET status='AV', on_duty=true`); await q('UPDATE call_units SET cleared_at=now() WHERE cleared_at IS NULL'); const u = () => one('SELECT * FROM units WHERE id=$1', [M1.id]);
+  no(await D('L M1'), /already logged in/); assert.match(ok(await D('LO M1')).message, /M1 logged out$/); assert.equal((await u()).on_duty, false); no(await D('LO M1'), /already logged out/);
+  ok(await D('NC OTHER duty')); const n = (await one('SELECT short FROM calls ORDER BY id DESC LIMIT 1')).short; no(await D(`D .${n} M1`), /logged out. Log it in with L M1/); no(await D('AV M1'), /logged out/);
+  ok(await D('L M1')); assert.deepEqual([(await u()).on_duty, (await u()).status], [true, 'AV']);
+  await q(`INSERT INTO sessions (token,user_id,unit_id) VALUES ('tok',1,$1)`, [M1.id]);
+  no(await D('LO M1'), /signed on \(Tess\)\. Send LO again/); no(await D('LO M1'), /Send LO again/);     // a bounced key is not the second time
+  assert.equal((await u()).on_duty, true); await new Promise((r) => setTimeout(r, 450)); assert.match(ok(await D('LO M1')).message, /crew signed off/); assert.equal((await one(`SELECT unit_id FROM sessions WHERE token='tok'`)).unit_id, null);
+  ok(await D('L M1')); ok(await D('UAD M1 getting fuel')); assert.deepEqual([(await u()).status, (await u()).status_note], ['BSY', 'getting fuel']); no(await D(`D .${n} M1`), /unable to dispatch. Make it available/); ok(await D('AV M1')); assert.equal((await u()).status_note, '');
+  ok(await D(`D .${n} M1`)); no(await D('UAD M1'), /on call/); no(await D('LO M1'), /on call/); ok(await D('AV M1')); no(await U('LO M1'), /only be used by a dispatcher/); ok(await U('UAD lunch')); ok(await D('AV M1'));
+});
+test('C closes with a dispo and a comment, typed or from boxes', async () => {
+  await q('UPDATE call_units SET cleared_at=now() WHERE cleared_at IS NULL'); await q(`UPDATE units SET status='AV', on_duty=true`); const mk = async () => { ok(await D('NC OTHER close me')); return one('SELECT * FROM calls ORDER BY id DESC LIMIT 1'); }, get = (k) => one('SELECT * FROM calls WHERE id=$1', [k.id]);
+  let k = await mk(); no(await D(`C .${k.short}`), /Missing: dispo/); no(await D(`C .${k.short} ZZZ`), /ZZZ isn't a dispo. Use one of: .*TRN/); assert.equal((await get(k)).status, 'pending');
+  ok(await D(`c .${k.short} trn went to Mercy, no change`)); assert.deepEqual([(await get(k)).status, (await get(k)).disposition], ['closed', 'Transported']); assert.deepEqual((await q('SELECT text FROM call_log WHERE call_id=$1 ORDER BY id DESC LIMIT 2', [k.id])).map((x) => x.text), ['Call closed: Transported', 'went to Mercy, no change']);
+  no(await D(`C .${k.short} REF`), /is closed/); assert.equal(ok(await D(`IHQ .${k.short}`)).search.callId, k.id); ok(await D(`RO .${k.short}`)); assert.equal((await get(k)).status, 'pending');
+  ok(await D({ code: 'C', args: { call: `.${k.short}`, disposition: 'Refused care', comment: 'signed' } })); assert.equal((await get(k)).disposition, 'Refused care');
+  await q(`UPDATE settings SET value='true' WHERE key='auto_close'`); k = await mk(); ok(await D(`D .${k.short} M1`)); ok(await D('AV M1')); assert.deepEqual([(await get(k)).status, (await get(k)).disposition], ['closed', '']); assert.match(ok(await D(`C .${k.short} FA`)).message, /already closed. Dispo is now False alarm/);
+  k = await mk(); ok(await D(`D .${k.short} M1`)); ok(await D('AV M1 trn')); assert.equal((await get(k)).disposition, 'Transported'); await q(`UPDATE settings SET value='false' WHERE key='auto_close'`);
+  assert.deepEqual(ok(await D({ code: 'UHQ', args: { unit: 'M1', from: '12/1', to: '12/15' }, today: '2026-12-29' })).search, { address: '', unit: 'M1', from: '2026-12-01', to: '2026-12-15' }); no(await D({ code: 'IHQ', args: { address: 'Oak', from: 'soon' } }), /can't read the date soon/);
+});
+test('every IHQ and UHQ box finds the right calls', async () => {
+  const { search } = await import('../server/search.js'), { CALL_BOXES, UNIT_BOXES } = await import('../public/search-boxes.js'), find = async (x) => (await search(new URLSearchParams(x), {}, 'dispatcher')).map((c) => c.id);
+  await q('UPDATE call_units SET cleared_at=now() WHERE cleared_at IS NULL'); await q(`UPDATE units SET status='AV', on_duty=true`); await q(`UPDATE units SET grp='North', vehicle='Truck 4', radio='R-77' WHERE id=$1`, [M1.id]); await q(`UPDATE sessions SET unit_id=$1 WHERE token='tok'`, [M1.id]);
+  const args = { type: 'FIRE', address: '88 Zebra Ct', priority: '4', lat: '41.5', lon: '-80.25', caller: 'Pat Example', phone: '(555) 010-4477', caller_address: '9 Caller Way', source: '911', weapons: 'None seen', agency: 'Agency9', service: 'Rescue9', group: 'Grp9', area: 'Area9', district: 'Dist9', inc_name: 'Mill incident', notes: 'smoke from purple shed' };
+  ok(await D({ code: 'NC', args })); const k = await one('SELECT * FROM calls ORDER BY id DESC LIMIT 1'); assert.equal(k.details.weapons, 'None seen'); assert.equal(k.details.type, undefined);
+  ok(await D(`D .${k.short} E1`)); await new Promise((r) => setTimeout(r, 5)); ok(await D(`D .${k.short} M1`)); ok(await D(`C .${k.short} GOA`)); await q(`UPDATE units SET grp='', vehicle='', radio='' WHERE id=$1`, [M1.id]);
+  const want = { callno: `.${k.short}`, type: 'fire', address: '88 zebra court', agency: 'agency9', service: 'rescue9', group: 'grp9', area: 'area9', district: 'dist9', caller: 'pat ex', phone: '555-010-4477', caller_address: 'caller way', prime: 'e1', dispo: 'goa', disp_by: 'tess', entry_by: 'tess', lon: '-80.251', lat: '41.501', inc_name: 'mill', comment: 'purple shed', priority: '4', unit: 'm1', groups: 'north', operator: 't', crew: 'tess', vehicle: 'truck 4', radio: 'r-77' };
+  for (const [key] of [...CALL_BOXES, ...UNIT_BOXES]) if (key !== 'from' && key !== 'to') { assert.ok(want[key], `no test for ${key}`); assert.ok((await find({ [key]: want[key] })).includes(k.id), `${key} should find it`); if (!['unit', 'operator'].includes(key)) assert.ok(!(await find({ [key]: key === 'priority' ? '9' : key === 'lat' || key === 'lon' ? '10' : 'zzzz' })).includes(k.id), `${key} should filter`); }
+  assert.deepEqual(await find({ comment: 'purple', type: 'FIRE' }), [k.id]); assert.deepEqual(await find({ comment: 'purple', type: 'MED' }), []); assert.deepEqual(await find({ unit: 'E1', vehicle: 'truck 4' }), []);
+  assert.deepEqual(ok(await D({ code: 'IHQ', args: { caller: 'pat', dispo: 'GOA' } })).search, { caller: 'pat', dispo: 'GOA', address: '', unit: '', from: '', to: '' }); assert.equal(ok(await D({ code: 'UHQ', args: { radio: 'R-77' } })).search.radio, 'R-77'); assert.equal(ok(await D({ code: 'IHQ', args: { callno: `.${k.short}` } })).search.callId, k.id);
+  no(await D({ code: 'IHQ', args: {} }), /Missing/); no(await D({ code: 'IHQ', args: { type: 'NOPE' } }), /no incident type NOPE/); await q(`UPDATE sessions SET unit_id=NULL WHERE token='tok'`);
+});
+test('CHG changes a call by number or by unit', async () => {
+  await q('UPDATE call_units SET cleared_at=now() WHERE cleared_at IS NULL'); await q(`UPDATE units SET status='AV', on_duty=true`); const get = (id) => one('SELECT * FROM calls WHERE id=$1', [id]); await q('DELETE FROM streets'); await q('DELETE FROM address_points');
+  ok(await D('NC MED 1 Old St')); const k = await one('SELECT * FROM calls ORDER BY id DESC LIMIT 1'), n = k.short; ok(await D('NC OTHER 5 Other St')); const o = await one('SELECT * FROM calls ORDER BY id DESC LIMIT 1');
+  assert.match(ok(await D(`CHG .${n} 2 New St, MVA, 1`, o.id)).message, /changed: type, priority, address/); let c = await get(k.id); assert.deepEqual([c.address, c.type, c.priority], ['2 New St', 'MVA', 1]); assert.equal((await get(o.id)).address, '5 Other St');
+  ok(await D(`chg ${n} fire 3`, o.id)); c = await get(k.id); assert.deepEqual([c.type, c.priority, c.address], ['FIRE', 3, '2 New St']); assert.equal((await get(o.id)).type, 'OTHER');
+  no(await D('CHG M1 MED'), /M1 isn't on a call/); ok(await D(`D .${n} M1`)); ok(await D('CHG M1 med')); assert.equal((await get(k.id)).type, 'MED'); no(await D(`CHG .${n} MED`), /Nothing was different/); no(await D(`CHG .${n} MED MVA`), /two types/); no(await U('CHG 2 New St'), /only be used by a dispatcher/);
+  ok(await D({ code: 'CHG', args: { target: `.${n}`, phone: '555 0100', agency: 'EMS', comment: 'caller called back' } })); c = await get(k.id); assert.deepEqual([c.phone, c.details.agency], ['555 0100', 'EMS']); ok(await D({ code: 'CHG', args: { target: 'M1', agency: '' } })); assert.equal((await get(k.id)).details.agency, undefined);
+  no(await D({ code: 'CHG', args: { target: 'M1', lat: 'north', priority: '1' } }), /have to be numbers/); assert.equal((await get(k.id)).priority, 3); ok(await D({ code: 'CHG', args: { target: 'M1', lat: '39.9', lon: '-83' } })); assert.equal((await get(k.id)).lat, 39.9);
+  await q(`INSERT INTO address_points (num,name,base,dir,suf,lat,lon) VALUES ('7','Elm St','elm','','st',40,-83)`); const f = ok(await D(`CHG .${n} 99 Elm St, MVA`)); assert.match(f.message, /changed: type, address not changed/); assert.deepEqual([f.fixAddress, f.address], [k.id, '99 Elm St']); c = await get(k.id); assert.deepEqual([c.address, c.type], ['2 New St', 'MVA']);
+  no(await D(`CHG .${n} 99 Elm St`), /Address not changed/); ok(await D({ code: 'CHG', args: { target: `.${n}`, address: '99 Elm St', unverify: 'New address' } })); assert.equal((await get(k.id)).verified, 'override'); ok(await D(`CHG .${n} 7 elm street`)); c = await get(k.id); assert.deepEqual([c.address, c.verified, c.lat], ['7 Elm St', 'yes', 40]);
+  ok(await D('AV M1')); ok(await D(`C .${n} FA`)); no(await D(`CHG .${n} MED`), /is closed. Reopen/); await q('DELETE FROM address_points');
 });
 test('reopen and priority', async () => { ok(await D('PRI 2 1')); ok(await D('X 2 Done')); assert.equal((await one('SELECT status FROM units WHERE id=$1', [M1.id])).status, 'AV'); ok(await D('RO 2')); no(await D('RO 2'), /already open/); });

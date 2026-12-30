@@ -8,9 +8,10 @@ const int = (v, d) => (Number.isInteger(Number(v)) && v !== '' && v != null ? Nu
 const ROLES = ['admin', 'dispatcher', 'unit'];
 
 const tables = {
-  units: { key: 'id', order: 'sort, callsign', shape: (b) => ({ callsign: code(String(b.callsign ?? '').replace(/\s+/g, ''), 'Callsign'), kind: String(b.kind ?? '').slice(0, 60), active: b.active !== false, sort: int(b.sort, 100) }) },
+  units: { key: 'id', order: 'sort, callsign', shape: (b) => ({ callsign: code(String(b.callsign ?? '').replace(/\s+/g, ''), 'Callsign'), kind: String(b.kind ?? '').slice(0, 60), grp: String(b.grp ?? '').trim().slice(0, 60), vehicle: String(b.vehicle ?? '').trim().slice(0, 60), radio: String(b.radio ?? '').trim().slice(0, 60), active: b.active !== false, sort: int(b.sort, 100) }) },
   incident_types: { key: 'code', order: 'code', shape: (b) => ({ code: code(b.code, 'Code'), label: need(b.label, 'Name'), priority: Math.min(9, Math.max(1, int(b.priority, 3))), color: color(b.color), active: b.active !== false }) },
-  statuses: { key: 'code', order: 'sort, code', shape: (b) => ({ code: code(b.code, 'Code'), label: need(b.label, 'Name'), color: color(b.color), available: !!b.available, clears_call: !!b.clears_call, needs_call: !!b.needs_call && !b.clears_call, sort: int(b.sort, 100) }) },
+  dispositions: { key: 'code', order: 'label', shape: (b) => ({ code: code(b.code, 'Code'), label: need(b.label, 'Name'), active: b.active !== false }) },
+  statuses: { key: 'code', order: 'sort, code', shape: (b) => ({ code: code(b.code, 'Code'), label: need(b.label, 'Name'), color: color(b.color), available: !!b.available, clears_call: !!b.clears_call, needs_call: !!b.needs_call && !b.clears_call, free_only: !!b.free_only && !b.needs_call && !b.clears_call, sort: int(b.sort, 100) }) },
   map_items: { key: 'id', order: 'name', shape: (b) => {
     const pt = (p) => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite) && Math.abs(p[0]) <= 180 && Math.abs(p[1]) <= 90;
     const min = { point: 0, line: 2, area: 3 }[b.shape];
@@ -45,6 +46,10 @@ const tables = {
       if (a.do === 'create_call' && !(seen.has('type') && seen.has('address'))) throw new Say('A command that creates a call needs Incident type and Address blanks.');
       if (['search_calls', 'print_call'].includes(a.do) && roles.includes('unit')) throw new Say('Searching and printing only work on the dispatch screen, so untick Unit.');
       if (a.do === 'search_calls' && !(seen.has('address') || seen.has('unit'))) throw new Say('A search needs an Address or Unit blank.');
+      if (['unit_login', 'unit_logout'].includes(a.do) && !has(['unit', 'units'])) throw new Say('Logging a unit in or out needs a Unit blank.');
+      if (['unit_login', 'unit_logout'].includes(a.do) && roles.includes('unit')) throw new Say('Only dispatch can log units in and out, so untick Unit. Crews log in by signing on.');
+      if (a.do === 'change_call' && !has(['call', 'target'])) throw new Say('Changing a call needs a Call number blank, or a Unit or call number blank.');
+      if (a.do === 'change_call' && roles.includes('unit')) throw new Say('Changing calls only works on the dispatch screen, so untick Unit.');
       if (a.do === 'unverify' && !seen.has('reason') && !seen.has('note')) throw new Say('Unverifying needs a Reason blank.');
       if (a.do === 'set_field' && !seen.has(a.field)) throw new Say(`Add a blank for the ${String(a.field).replace('_', ' ')} it should change.`);
       if (a.do === 'log') {
@@ -82,7 +87,7 @@ async function saveRow(t, key, body) {
   const cols = Object.keys(row), vals = Object.values(row);
   try {
     if (key == null) {
-      if (t === 'units') { const s = await one('SELECT code FROM statuses WHERE clears_call AND NOT available ORDER BY sort DESC LIMIT 1') ?? await one('SELECT code FROM statuses ORDER BY sort DESC LIMIT 1'); cols.push('status'); vals.push(s.code); }
+      if (t === 'units') { const s = await one('SELECT code FROM statuses WHERE clears_call AND NOT available ORDER BY sort DESC LIMIT 1') ?? await one('SELECT code FROM statuses ORDER BY sort DESC LIMIT 1'); cols.push('status', 'on_duty'); vals.push(s.code, false); }
       return await one(`INSERT INTO ${t} (${cols}) VALUES (${cols.map((_, i) => `$${i + 1}`)}) RETURNING *`, vals);
     }
     if (t === 'units' && !row.active && await one('SELECT 1 FROM call_units WHERE unit_id=$1 AND cleared_at IS NULL', [key])) throw new Say('That unit is on a call. Clear it first.');
