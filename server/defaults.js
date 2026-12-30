@@ -1,0 +1,46 @@
+// First-run contents. Everything here can be changed on the admin page afterwards.
+export const statuses = [
+  // code, label, color, available, clears_call, needs_call, sort
+  ['AV', 'Available', '#2e9e6b', true, true, false, 10],
+  ['DSP', 'Dispatched', '#d9a021', false, false, true, 20],
+  ['ENR', 'Enroute', '#d9702b', false, false, true, 30],
+  ['ONS', 'On scene', '#cf3f4f', false, false, true, 40],
+  ['TRN', 'Transporting', '#8a63d2', false, false, true, 50],
+  ['ARR', 'At destination', '#4a7fd6', false, false, true, 60],
+  ['BSY', 'Busy', '#7d8b99', false, true, false, 70],
+  ['OOS', 'Out of service', '#4b5966', false, true, false, 80],
+];
+export const types = [
+  ['MED', 'Medical', 2, '#cf3f4f'], ['MVA', 'Vehicle accident', 2, '#d9702b'], ['FIRE', 'Fire', 1, '#e0482e'],
+  ['ALARM', 'Alarm', 3, '#d9a021'], ['TRANS', 'Transfer', 4, '#8a63d2'], ['ASSIST', 'Public assist', 4, '#4a7fd6'], ['OTHER', 'Other', 5, '#7d8b99'],
+];
+const D = ['dispatcher'], B = ['dispatcher', 'unit'];
+const unit = { key: 'unit', type: 'unit', label: 'Unit', required: true };
+const call = { key: 'call', type: 'call', label: 'Call number', required: true };
+const text = (key, label, required = false) => ({ key, type: 'text', label, required });
+const num = (key, label) => ({ key, type: 'number', label, required: false });
+const st = (status) => ({ do: 'set_status', status });
+const log = (t) => ({ do: 'log', text: t });
+// code, label, aliases, roles, fields, actions, button, color, sort
+export const commands = [
+  ['NC', 'New call', [], B, [{ key: 'type', type: 'type', label: 'Incident type', required: true }, text('address', 'Address', true), text('notes', 'Notes')], [{ do: 'create_call', status: 'ONS' }], false, '#3d5468', 10],
+  ['D', 'Dispatch', ['DISP'], D, [call, { key: 'units', type: 'units', label: 'Units', required: true }], [{ do: 'assign', status: 'DSP' }], true, '#d9a021', 20],
+  ['ER', 'Enroute', ['ENR'], B, [unit], [st('ENR')], true, '#d9702b', 30],
+  ['OS', 'On scene', ['ONS'], B, [unit], [st('ONS')], true, '#cf3f4f', 40],
+  ['TR', 'Transport', ['TRN'], B, [unit, text('destination', 'Destination', true), num('mileage', 'Starting mileage')], [st('TRN'), log('Transporting to {destination}'), log('Starting mileage {mileage}')], true, '#8a63d2', 50],
+  ['TA', 'At destination', ['ARR'], B, [unit, num('mileage', 'Ending mileage')], [st('ARR'), log('Ending mileage {mileage}')], true, '#4a7fd6', 60],
+  ['AV', 'Available', ['CLR'], B, [unit, text('disposition', 'Disposition')], [st('AV')], true, '#2e9e6b', 70],
+  ['BSY', 'Busy', [], B, [unit, text('reason', 'Reason')], [st('BSY')], true, '#7d8b99', 80],
+  ['OOS', 'Out of service', [], B, [unit, text('reason', 'Reason')], [st('OOS')], true, '#4b5966', 90],
+  ['M', 'Add note', ['N', 'NOTE'], B, [{ key: 'target', type: 'target', label: 'Unit or call number', required: true }, text('note', 'Note', true)], [log('{note}')], true, '#3d5468', 100],
+  ['PRI', 'Change priority', [], D, [call, { key: 'priority', type: 'priority', label: 'Priority (1 is highest)', required: true }], [{ do: 'set_field', field: 'priority' }], true, '#3d5468', 110],
+  ['TYP', 'Change type', [], D, [call, { key: 'type', type: 'type', label: 'Incident type', required: true }], [{ do: 'set_field', field: 'type' }], true, '#3d5468', 120],
+  ['ADR', 'Change address', [], D, [call, text('address', 'Address', true)], [{ do: 'set_field', field: 'address' }], true, '#3d5468', 130],
+  ['X', 'Close call', ['CLOSE'], D, [call, text('disposition', 'Disposition', true)], [{ do: 'close_call' }], true, '#3d5468', 140],
+  ['RO', 'Reopen call', ['REOPEN'], D, [call], [{ do: 'reopen_call' }], false, '#3d5468', 150],
+  ['UV', 'Unverify address', [], D, [call, text('reason', 'Reason', true)], [{ do: 'unverify' }], false, '#3d5468', 135],
+  ['IHQ', 'Find calls by address or number', [], D, [text('address', 'Address or call number', true)], [{ do: 'search_calls' }], false, '#3d5468', 170],
+  ['UHQ', 'Find calls by unit', [], D, [unit], [{ do: 'search_calls' }], false, '#3d5468', 180],
+  ['PR', 'Print call', ['PRINT'], D, [call], [{ do: 'print_call' }], false, '#3d5468', 190],
+];
+export const settings = { agency: 'Advanced CAD', auto_close: true, require_verify: true, map_sync_seconds: 300, map_center: [-98.5, 39.5], map_zoom: 3.5 };

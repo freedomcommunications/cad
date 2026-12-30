@@ -1,0 +1,112 @@
+// Shared pieces for every screen. Text always goes in as text, never as HTML.
+export function h(tag, props, ...kids) {
+  const [t, ...cls] = tag.split('.'), el = document.createElement(t);
+  if (cls.length) el.className = cls.join(' ');
+  for (const [k, v] of Object.entries(props ?? {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
+    else if (k === 'style') Object.assign(el.style, v);
+    else if (k in el && k !== 'list' && k !== 'form') el[k] = v; else el.setAttribute(k, v);
+  }
+  el.append(...kids.flat(Infinity).filter((x) => x != null && x !== false));
+  return el;
+}
+export const $ = (s, r = document) => r.querySelector(s);
+export const fill = (el, ...kids) => { const y = el.scrollTop; el.replaceChildren(...kids.flat(Infinity).filter((x) => x != null && x !== false)); el.scrollTop = y; return el; };
+
+export async function api(path, body, method) {
+  let r;
+  try { r = await fetch(`/api/${path}`, { method: method ?? (body === undefined ? 'GET' : 'POST'), headers: { 'x-cad': '1', ...(body !== undefined && { 'content-type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) }); } catch { throw Object.assign(new Error("Can't reach the CAD server."), { offline: true }); }
+  const d = await r.json().catch(() => null);
+  if (r.status === 401 && path !== 'login') { location.href = '/'; throw new Error('Sign in again.'); }
+  if (!r.ok || d === null) throw Object.assign(new Error(d?.error ?? "Can't reach the CAD server."), { offline: r.status >= 502, status: r.status });
+  return d;
+}
+/** Keeps a screen current: a live connection, plus a check every 15 seconds in case it drops. */
+export function live(refresh, onLink) {
+  let busy = false, again = false;
+  const go = async () => {
+    if (busy) { again = true; return; }
+    busy = true;
+    try { await refresh(); onLink?.(true); } catch (e) { if (e.offline) onLink?.(false); else { console.error(e); } }
+    busy = false; if (again) { again = false; go(); }
+  };
+  const connect = () => { const w = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/live`); w.onopen = go; w.onmessage = go; w.onclose = () => setTimeout(connect, 3000); };
+  connect(); go(); setInterval(go, 15000);
+  return go;
+}
+const pad = (n) => String(n).padStart(2, '0');
+export const time = (t) => { if (!t) return ''; const d = new Date(t); return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; };
+export const day = (t) => (t ? new Date(t).toLocaleDateString() : '');
+export const stamp = (t) => (t ? `${day(t)} ${time(t)}` : '');
+export const since = (t, now) => { const m = Math.max(0, Math.floor((now - new Date(t)) / 60000)); return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h ${pad(m % 60)}m` : `${Math.floor(m / 1440)}d`; };
+export const inkOn = (c) => { const n = parseInt(c.slice(1), 16), l = [n >> 16, (n >> 8) & 255, n & 255].map((v) => ((v /= 255) <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)); const y = l[0] * 0.2126 + l[1] * 0.7152 + l[2] * 0.0722; return y > 0.179 ? '#0b151c' : '#fff'; };
+export const chip = (text, color) => h('span.chip', { style: { background: color, color: inkOn(color) } }, text);
+export const field = (label, input) => h('label.f', null, label, input);
+export const select = (props, options) => { const s = h('select', props, options.map(([v, l]) => h('option', { value: v }, l))); if (props?.value != null) s.value = props.value; return s; };
+export const store = { get(k, d = null) { try { return JSON.parse(localStorage.getItem(`cad.${k}`)) ?? d; } catch { return d; } }, set(k, v) { try { localStorage.setItem(`cad.${k}`, JSON.stringify(v)); } catch { /* storage is optional */ } } };
+
+export function dialog(title, content, { wide, onclose } = {}) {
+  const d = h(`dialog${wide ? '.wide' : ''}`, { 'aria-label': title }, h('div.stack', null, h('div.row', null, h('h1.grow', null, title), h('button.plain', { type: 'button', onclick: () => d.close() }, 'Cancel')), content));
+  d.addEventListener('close', () => { d.remove(); onclose?.(); }); document.body.append(d); d.showModal(); return d;
+}
+export const theme = () => document.documentElement.dataset.theme ?? 'night';
+const listeners = [];
+export const onTheme = (f) => listeners.push(f);
+export function setTheme(t) { document.documentElement.dataset.theme = t; store.set('theme', t); listeners.forEach((f) => f(t)); }
+document.documentElement.dataset.theme = store.get('theme', 'night');
+
+export function topbar(el, { agency, me, here, extra }) {
+  const link = (href, label, show = true) => show && h('a', { href, 'aria-current': here === href ? 'page' : null }, label);
+  const clock = h('span.clock');
+  const tick = () => { clock.textContent = time(Date.now()); }; tick(); setInterval(tick, 1000);
+  fill(el, h('h1', null, agency), clock, extra, h('span.grow'), h('span.row', { style: { gap: '16px' } },
+    link('/dispatch', 'Dispatch', me.roles.includes('dispatcher')), link('/unit', 'Unit', me.roles.includes('unit')), link(here === '/unit' ? '/recall?as=unit' : '/recall', 'Recall'), link('/admin', 'Admin', me.roles.includes('admin')),
+    h('button.plain', { onclick: () => setTheme(theme() === 'day' ? 'night' : 'day') }, 'Day / night'),
+    h('button.plain', { onclick: async () => { await api('logout', {}); store.set('unitState', null); location.href = '/'; } }, 'Sign out')));
+}
+
+/** Asks for whatever blanks a button still needs, then runs the command. Returns args, or null if cancelled. */
+export function askFields(cmd, s, args, { hide = [], optional = true } = {}) {
+  const fields = cmd.fields.filter((f) => !hide.includes(f.type) && args[f.key] === undefined && (f.required || (optional && f.type !== 'call')));
+  if (!fields.length) return Promise.resolve(args);
+  return new Promise((done) => {
+    let result = null;
+    const inputs = fields.map((f) => {
+      const name = f.required ? f.label : `${f.label} (optional)`, base = { name: f.key, required: f.required };
+      const el = f.type === 'type' ? select(base, [['', 'Choose a type'], ...s.types.filter((t) => t.active).map((t) => [t.code, `${t.code}  ${t.label}`])])
+        : f.type === 'unit' ? select(base, [['', ''], ...s.units.map((u) => [u.callsign, u.callsign])])
+        : f.type === 'units' ? select({ ...base, multiple: true, size: 6 }, s.units.map((u) => [u.callsign, `${u.callsign}  ${s.statuses.find((x) => x.code === u.status)?.label}`]))
+        : f.type === 'call' || f.type === 'target' ? select(base, [['', ''], ...s.calls.map((c) => [c.number, `${c.short}  ${c.address}`])])
+        : f.type === 'priority' ? select(base, [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => [n, n]))
+        : h('input', { ...base, inputMode: f.type === 'number' ? 'decimal' : 'text', autocomplete: 'off' });
+      return [f, el, field(name, el)];
+    });
+    const form = h('form.stack', { onsubmit: (e) => { e.preventDefault(); result = { ...args }; for (const [f, el] of inputs) { const v = f.type === 'units' ? [...el.selectedOptions].map((o) => o.value) : el.value; if (v.length) result[f.key] = v; } d.close(); } }, inputs.map((x) => x[2]), h('div', null, h('button.main', null, cmd.label)));
+    const d = dialog(cmd.label, form, { onclose: () => done(result) });
+    inputs[0][1].focus();
+  });
+}
+export const logList = (log) => h('ul.log', null, log.map((l) => h('li', null, h('time', { title: `${stamp(l.at)}, entered by ${l.by ?? 'system'}` }, time(l.at)), h('b', null, l.callsign ?? ''), h('p', null, l.text, new Date(l.received_at) - new Date(l.at) > 5000 && h('span.soft', null, ` (sent late, received ${time(l.received_at)})`)))));
+export function timesTable(d) {
+  const first = (s) => Math.min(...d.units.map((u) => (u.times[s.code] ? +new Date(u.times[s.code]) : Infinity)));   // columns run in the order things happened
+  const used = d.statuses.filter((s) => first(s) < Infinity).sort((a, b) => first(a) - first(b));
+  return h('table', null, h('thead', null, h('tr', null, h('th', null, 'Unit'), used.map((s) => h('th', null, s.label)))), h('tbody', null, d.units.map((u) => h('tr', null, h('td', null, h('b', null, u.callsign)), used.map((s) => h('td', null, time(u.times[s.code])))))));
+}
+export function helpDialog(cmds) {
+  dialog('Commands', h('table', null, h('tbody', null, cmds.map((c) => h('tr', null, h('td', null, h('b', null, c.format)), h('td', null, c.label, c.aliases.length ? h('span.soft', null, ` (also ${c.aliases.join(', ')})`) : ''))))), { wide: true });
+}
+/** The command line: Enter runs, up and down step through what you typed before. */
+export function commandLine(form, { run, commands }) {
+  const input = $('input', form), hint = $('.hint', form); let past = [], at = 0;
+  input.addEventListener('input', () => { const c = commands().find((x) => [x.code, ...x.aliases].includes(input.value.trim().split(/[\s.]+/)[0].toUpperCase())); hint.textContent = c ? c.format : ''; });
+  input.addEventListener('keydown', (e) => { if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return; e.preventDefault(); at = Math.max(0, Math.min(past.length, at + (e.key === 'ArrowUp' ? -1 : 1))); input.value = past[at] ?? ''; });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault(); const line = input.value.trim(); if (!line) return;
+    if (line === '?') { input.value = ''; helpDialog(commands()); return; }
+    past = [...past.filter((x) => x !== line), line].slice(-50); at = past.length;
+    if (await run(line)) { input.value = ''; hint.textContent = ''; } else input.select();
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('dialog[open]')) { input.focus(); input.select(); } });
+  return input;
+}

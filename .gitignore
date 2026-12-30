@@ -1,0 +1,14 @@
+node_modules/
+release/
+data/
+.DS_Store
+# Never publish settings, backups or call data
+.env*
+env
+*.dump
+*.sql.gz
+*.log
+*.pem
+*.key
+*.pmtiles
+dist/

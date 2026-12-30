@@ -1,0 +1,162 @@
+// Runs against a real, throwaway database: TEST_DATABASE_URL must point to one with "test" in its name.
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+if (!/test/.test(process.env.TEST_DATABASE_URL ?? '')) throw new Error('Set TEST_DATABASE_URL to a throwaway test database');
+process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
+const { q, one, pool, setup, hashPassword } = await import('../server/db.js');
+const { run } = await import('../server/engine.js');
+let D, U, M1, E1;
+before(async () => {
+  await q('DROP SCHEMA public CASCADE'); await q('CREATE SCHEMA public'); await setup(); await setup();
+  assert.equal((await one(`SELECT value FROM settings WHERE key='auto_close'`)).value, true); await q(`UPDATE settings SET value='false' WHERE key='auto_close'`);   // most tests keep calls open; the auto-close test turns it back on
+  const u = await one(`INSERT INTO users (username,name,pass) VALUES ('t','Tess',$1) RETURNING *`, [hashPassword('password1')]);
+  for (const c of ['M1', 'E1', '7']) await q(`INSERT INTO units (callsign,status) VALUES ($1,'AV')`, [c]);
+  [M1, E1] = await q('SELECT * FROM units ORDER BY id');
+  D = (line, callId) => run({ user: u, as: 'dispatcher', callId }, typeof line === 'string' ? { line } : line);
+  U = (line, x = {}, unit = M1) => run({ user: u, as: 'unit', unitId: unit.id }, { line, ...x });
+});
+after(() => pool.end());
+const ok = (r) => { assert.equal(r.ok, true, r.message); return r; };
+const no = (r, re) => { assert.equal(r.ok, false, 'should have been refused'); assert.match(r.message, re); };
+
+test('a full run stamps every time by itself', async () => {
+  ok(await D('nc med 100 Main St, chest pain, 2 patients'));
+  const c = await one('SELECT * FROM calls'); assert.equal(c.address, '100 Main St'); assert.equal(c.priority, 2);
+  ok(await D('D 1 M1 E1')); ok(await D('ER M1')); ok(await U('OS')); ok(await U('TR General Hospital, 1200')); ok(await U('TA 1207'));
+  const r = ok(await U('AV')); assert.doesNotMatch(r.message, /no units left/);
+  const cu = await one('SELECT * FROM call_units WHERE unit_id=$1', [M1.id]);
+  assert.deepEqual(Object.keys(cu.times).sort(), ['ARR', 'AV', 'DSP', 'ENR', 'ONS', 'TRN']); assert.ok(cu.cleared_at);
+  const log = (await q('SELECT text FROM call_log ORDER BY id')).map((l) => l.text);
+  for (const t of ['chest pain, 2 patients', 'Transporting to General Hospital', 'Starting mileage 1200', 'Ending mileage 1207']) assert.ok(log.includes(t), t);
+  assert.match(ok(await D('AV E1')).message, /still open/);
+  ok(await D('X 1 Transported')); assert.equal((await one('SELECT status FROM calls')).status, 'closed');
+});
+test('the timeline cannot be edited', async () => { await assert.rejects(q(`UPDATE call_log SET text='x'`), /cannot be changed/); await assert.rejects(q('DELETE FROM call_log'), /cannot be changed/); });
+test('mistakes are explained, not guessed at', async () => {
+  no(await D('ZZ'), /isn't a command/); no(await D('ER'), /Which unit\? Format: ER <unit>/); no(await D('ER M9'), /no unit called M9/); no(await D('OS M1'), /isn't on a call/);
+  no(await D('D 1 M1'), /closed/); no(await D('NC MED'), /Missing: address/); no(await U('X 1 done'), /only be used by a dispatcher/); no(await D('D 99 M1'), /no call 99/);
+});
+test('a note starting with a number goes on the selected call', async () => {
+  ok(await D('NC MVA 5th / Oak')); ok(await D('NC FIRE 9 Elm'));   // calls 2 and 3
+  const c3 = await one('SELECT id FROM calls WHERE short=3');
+  assert.match(ok(await D('N 2 patients trapped', c3.id)).message, /call 3/); assert.match(ok(await D('N #2 lane blocked', c3.id)).message, /call 2/);
+  assert.equal((await one('SELECT text FROM call_log ORDER BY id DESC LIMIT 1')).text, 'lane blocked');
+});
+test('a unit cannot be on two calls, and a failed dispatch changes nothing', async () => {
+  ok(await D('D 2 M1')); no(await D('D 3 E1 M1'), /M1 is on call 2/);
+  assert.equal((await one('SELECT status FROM units WHERE id=$1', [E1.id])).status, 'AV');
+  assert.equal((await one('SELECT status FROM calls WHERE short=3')).status, 'pending');
+});
+test('late reports keep the time they really happened, once', async () => {
+  const c2 = await one('SELECT id FROM calls WHERE short=2');
+  await q(`UPDATE call_units SET assigned_at=now()-interval '1 hour' WHERE unit_id=$1 AND cleared_at IS NULL`, [M1.id]);
+  const x = { ageMs: 600e3, clientId: 'abc', expectCall: c2.id };
+  ok(await U('ER', x)); assert.equal((await U('ER', x)).repeat, true);
+  const l = await q(`SELECT extract(epoch FROM received_at-at)::int AS late FROM call_log WHERE text='Enroute' AND call_id=$1`, [c2.id]);
+  assert.equal(l.length, 1); assert.ok(Math.abs(l[0].late - 600) < 3);
+  no(await U('OS', { ageMs: 60e3, expectCall: 999 }), /changed while this device was offline/);
+});
+test('a unit cannot act for another unit or on another call', async () => {
+  const r = await U('ER E1'); assert.equal(r.ok, false); assert.match(ok(await U('M #3 hello')).message, /call 3/);
+});
+test('a unit number that is also a call number is not guessed', async () => { for (let i = 0; i < 4; i++) ok(await D('NC OTHER test')); no(await D('D 7 7'), /both a unit and a call/); ok(await D('D #7 7')); });
+test('racing dispatchers: only one wins', async () => {
+  const r = await Promise.all([D('D 3 E1'), D('D 4 E1')]); assert.equal(r.filter((x) => x.ok).length, 1);
+});
+test('custom commands work', async () => {
+  await q(`INSERT INTO commands (code,label,fields,actions) VALUES ('HOSP','Hospital notified','[{"key":"unit","type":"unit","label":"Unit","required":true},{"key":"destination","type":"text","label":"Hospital","required":true}]','[{"do":"log","text":"{unit} notified {destination}"}]')`);
+  ok(await D('HOSP M1 Mercy')); assert.equal((await one('SELECT text FROM call_log ORDER BY id DESC LIMIT 1')).text, 'M1 notified Mercy');
+});
+test('a typed call number beats the selected call when closing or changing priority', async () => {
+  ok(await D('NC OTHER a')); ok(await D('NC OTHER b')); const [b, a] = await q('SELECT id, short FROM calls ORDER BY id DESC LIMIT 2');
+  ok(await D(`X ${a.short} Done`, b.id)); const r = await q('SELECT status, disposition FROM calls WHERE id=ANY($1) ORDER BY id', [[a.id, b.id]]);
+  assert.deepEqual(r.map((x) => x.status), ['closed', 'pending']); assert.equal(r[0].disposition, 'Done');
+  ok(await D('PRI 1', b.id)); ok(await D('ADR 12 Oak Ave', b.id)); const k = await one('SELECT * FROM calls WHERE id=$1', [b.id]); assert.equal(k.priority, 1); assert.equal(k.address, '12 Oak Ave');
+});
+test('dotted call numbers: D .12 M1 and D.12 M1', async () => {
+  await q(`UPDATE units SET status='AV'`); await q('UPDATE call_units SET cleared_at=now() WHERE cleared_at IS NULL');
+  ok(await D('NC OTHER dot one')); ok(await D('NC OTHER dot two')); const [b, a] = await q('SELECT id, short FROM calls ORDER BY id DESC LIMIT 2');
+  assert.match(ok(await D(`d .${a.short} m1 e1`, b.id)).message, new RegExp(`on call ${a.short}`)); ok(await D('AV.M1')); ok(await D('AV E1')); ok(await D(`D.${b.short} M1`)); ok(await D(`D .${b.short} E1`));
+  assert.match(ok(await D(`N .${a.short} dotted note`, b.id)).message, new RegExp(`call ${a.short}`));
+  no(await D('N .999 casing found', b.id), /no unit or call/);
+  no(await D('D .999 M1'), /no call .999/); ok(await D(`X .${a.short} Done`, b.id)); ok(await D('AV M1')); ok(await D('AV E1'));
+});
+test('a unit can create a call and goes onto it, and saved updates chain together', async () => {
+  await q(`UPDATE units SET status='AV'`); await q('UPDATE call_units SET cleared_at=now() WHERE cleared_at IS NULL');
+  const r = ok(await U('NC MVA Route 9, two cars')); assert.ok(r.callNow); assert.equal(r.openCall, undefined);
+  const k = await one('SELECT * FROM calls WHERE id=$1', [r.callNow]); assert.equal(k.status, 'active'); assert.equal((await one('SELECT status FROM units WHERE id=$1', [M1.id])).status, 'ONS');
+  ok(await U('N patient is awake')); const l = await one('SELECT * FROM call_log ORDER BY id DESC LIMIT 1'); assert.equal(l.call_id, k.id); assert.equal(l.unit_id, M1.id); assert.ok(l.at);
+  const second = ok(await U('NC MED 5 Elm')); assert.match(second.message, /waiting for dispatch/); assert.equal(second.callNow, k.id);
+  const a = ok(await U('AV', { ageMs: 60e3, expectCall: k.id, clientId: 'c1' })); assert.equal(a.callNow, null);
+  const n = ok(await U('NC MED 7 Elm', { ageMs: 50e3, expectCall: a.callNow, clientId: 'c2' })); const again = await U('NC MED 7 Elm', { ageMs: 50e3, expectCall: a.callNow, clientId: 'c2' }); assert.equal(again.callNow, n.callNow);
+  ok(await U('TR Mercy', { ageMs: 20e3, expectCall: n.callNow, clientId: 'c3' })); ok(await U('AV'));
+});
+test('M adds a note by unit, by call number, or to your own call', async () => {
+  await q(`UPDATE units SET status='AV'`); await q('UPDATE call_units SET cleared_at=now() WHERE cleared_at IS NULL');
+  ok(await D('NC OTHER m one')); ok(await D('NC OTHER m two')); const [b, a] = await q('SELECT id, short, number FROM calls ORDER BY id DESC LIMIT 2'); ok(await D(`D .${a.short} M1`));
+  const last = () => one('SELECT * FROM call_log ORDER BY id DESC LIMIT 1'); let l;
+  ok(await D('M M1 gate code 44', b.id)); l = await last(); assert.deepEqual([l.call_id, l.text, l.unit_id], [a.id, 'gate code 44', M1.id]);
+  ok(await D(`m .${b.short} dog on scene`)); l = await last(); assert.deepEqual([l.call_id, l.text], [b.id, 'dog on scene']);
+  ok(await U('M two patients')); l = await last(); assert.deepEqual([l.call_id, l.text, l.unit_id], [a.id, 'two patients', M1.id]);
+  ok(await U(`M .${b.short} saw smoke`)); assert.equal((await last()).call_id, b.id); ok(await U('M M1 own unit')); assert.equal((await last()).call_id, a.id);
+  no(await D('M E1 hello'), /E1 isn't on a call/); no(await U('M hello', {}, E1), /not on a call/); no(await D('M .998 hi'), /no unit or call/); no(await D('M M1'), /Missing: note/);
+  ok(await D(`X .${b.short} Done`)); no(await U(`M .${b.short} late`), /is closed/);
+  const args = { target: a.number, note: 'typed before the move' }; ok(await run({ user: await one('SELECT * FROM users LIMIT 1'), as: 'unit', unitId: M1.id }, { code: 'M', args, expectCall: 12345, ageMs: 9000 })); assert.equal((await last()).call_id, a.id);
+  ok(await D('AV M1'));
+});
+test('IHQ, UHQ and PR', async () => {
+  assert.deepEqual(ok(await D('ihq 12 Oak St, rear')).search, { address: '12 Oak St, rear', unit: '', from: '', to: '' }); assert.equal(ok(await D('UHQ M1')).search.unit, 'M1'); no(await D('IHQ'), /Missing: address/); no(await D('UHQ M9'), /no unit called/); no(await U('UHQ'), /only be used by a dispatcher/);
+  await q(`UPDATE units SET active=false WHERE callsign='7'`); assert.equal(ok(await D('UHQ 7')).search.unit, '7'); no(await D('AV 7'), /no unit called 7/); await q(`UPDATE units SET active=true WHERE callsign='7'`);
+  assert.equal(ok(await D('PR .1')).printCall, (await one('SELECT id FROM calls WHERE short=1')).id);
+});
+test('IHQ with a number opens the call, and RO reopens it', async () => {
+  ok(await D('NC OTHER 9 Fir')); const k = await one('SELECT * FROM calls ORDER BY id DESC LIMIT 1'); ok(await D(`X .${k.short} Done`));
+  for (const t of [`.${k.short}`, `${k.short}`, k.number]) { const r = ok(await D(`IHQ ${t}`)); assert.deepEqual(r.search, { callId: k.id }); assert.equal(r.openCall, undefined); assert.match(r.message, /closed/); }
+  assert.equal(ok(await D(`IHQ ${k.short} Fir`)).search.address, `${k.short} Fir`); no(await D('IHQ .99999'), /no call/); no(await D('RC .1'), /isn't a command/);
+  assert.equal(ok(await D(`RO .${k.short}`)).openCall, k.id); const a = await one('SELECT * FROM calls WHERE id=$1', [k.id]); assert.deepEqual([a.status, a.disposition, a.closed_at], ['pending', '', null]);
+  assert.match((await one('SELECT text FROM call_log ORDER BY id DESC LIMIT 1')).text, /reopened \(was closed: Done\)/); ok(await D(`X .${k.short} Done again`)); no(await U(`RO .${k.short}`), /only be used by a dispatcher/);
+});
+test('dates on IHQ and UHQ', async () => {
+  const S = async (line, today = '2026-12-29') => { const r = ok(await D({ line, today })); return [r.search.address || r.search.unit, r.search.from, r.search.to]; };
+  assert.deepEqual(await S('IHQ 12 Oak St from 12/1 to 12/15'), ['12 Oak St', '2026-12-01', '2026-12-15']);
+  assert.deepEqual(await S('UHQ M1 12/15'), ['M1', '2026-12-15', '2026-12-15']); assert.deepEqual(await S('uhq m1 FROM 12/1'), ['M1', '2026-12-01', '']); assert.deepEqual(await S('UHQ M1 to 12/15/25'), ['M1', '', '2025-12-15']);
+  assert.deepEqual(await S('IHQ Oak 12/1-12/15'), ['Oak', '2026-12-01', '2026-12-15']); assert.deepEqual(await S('IHQ Oak 2026-12-01 2026-12-15'), ['Oak', '2026-12-01', '2026-12-15']); assert.deepEqual(await S('UHQ M1 yesterday'), ['M1', '2026-12-28', '2026-12-28']);
+  assert.deepEqual(await S('UHQ M1 from 12/20 to 1/5', '2027-01-10'), ['M1', '2026-12-20', '2027-01-05']); assert.deepEqual(await S('UHQ M1 12/30'), ['M1', '2025-12-30', '2025-12-30']);
+  assert.deepEqual(await S('IHQ 12 1/2 Oak St'), ['12 1/2 Oak St', '', '']); assert.deepEqual(await S('IHQ Road to Nowhere'), ['Road to Nowhere', '', '']); assert.deepEqual(await S('IHQ today'), ['', '2026-12-29', '2026-12-29']);
+  assert.deepEqual(await S('IHQ 2026-000001 St'), ['2026-000001 St', '', '']); assert.ok(ok(await D('IHQ 2026-000001')).search.callId);
+  no(await D('IHQ Oak from 13/45'), /isn't a real date/); no(await D('IHQ Oak from 12/15/2026 to 12/1/2026'), /after the To date/); no(await D('UHQ 12/1'), /Which unit|no unit/);
+});
+test('a call closes when its last unit clears, and a reopened one is marked', async () => {
+  await q(`UPDATE settings SET value='true' WHERE key='auto_close'`); await q('UPDATE call_units SET cleared_at=now() WHERE cleared_at IS NULL'); await q(`UPDATE units SET status='AV'`);
+  ok(await D('NC MED 1 Close Ln')); const id = (await one('SELECT id FROM calls ORDER BY id DESC LIMIT 1')).id, k = () => one('SELECT * FROM calls WHERE id=$1', [id]), n = (await k()).short;
+  ok(await D(`D .${n} M1 E1`)); ok(await U('AV')); assert.equal((await k()).status, 'active'); assert.match(ok(await D('AV E1 Transported')).message, new RegExp(`Call ${n} closed`)); assert.deepEqual([(await k()).status, (await k()).disposition, (await k()).reopened], ['closed', 'Transported', false]);
+  ok(await D(`RO .${n}`)); assert.deepEqual([(await k()).status, (await k()).reopened], ['pending', true]); ok(await D(`D .${n} M1`)); ok(await D('AV M1')); assert.equal((await k()).status, 'closed');
+  await q(`UPDATE settings SET value='false' WHERE key='auto_close'`);
+});
+test('address checking', async () => {
+  const { loadCsv, verify, streetKey, forget } = await import('../server/addresses.js'), { createServer } = await import('node:http'), { readFileSync } = await import('node:fs');
+  const f = (n) => readFileSync(new URL(`./fixtures/${n}.zip`, import.meta.url)), web = createServer((r, s) => { const k = /ADDRFEAT.*39049/.test(r.url) ? 'addrfeat' : /ROADS.*39049/.test(r.url) ? 'roads' : null; if (!k || !r.url.includes('TIGER2025')) return s.writeHead(404).end(); s.end(f(k)); }).listen(8877); web.unref();
+  process.env.CAD_CENSUS_URL = 'http://127.0.0.1:8877'; const fresh = await import('../server/addresses.js?test'); assert.equal(await fresh.loadCounty('39049', () => {}), 9); web.close(); forget();
+  const v = async (a) => { const r = await verify(a); return [r.state, r.match?.label ?? r.candidates.map((x) => `${x.label} ${x.where}`)]; };
+  assert.deepEqual(await v('50 birch road'), ['yes', '50 Birch Rd']); assert.deepEqual(await v('50 Birch Rd Apt 4'), ['yes', '50 Birch Rd Apt 4']); assert.deepEqual(await v('50 birch'), ['yes', '50 Birch Rd']); assert.deepEqual(await v('5 st clair avenue'), ['yes', '5 Saint Clair Ave']);
+  assert.deepEqual(await v('120 Oak St'), ['many', ['120 Oak St ZIP 43215', '120 Oak St ZIP 43001']]); assert.deepEqual(await v('12 Oak'), ['yes', '12 Oak Ave']); assert.deepEqual(await v('20 High St'), ['many', ['20 N High St ZIP 43215', '20 S High St ZIP 43215']]); assert.deepEqual(await v('20 North High Street'), ['yes', '20 N High St']);
+  assert.equal((await v('9999 Birch Rd'))[0], 'number'); assert.deepEqual(await v('50 Birtch Rd'), ['none', ['50 Birch Rd ZIP 43215']]); assert.deepEqual(await v('50 Birch Ln'), ['none', ['50 Birch Rd ZIP 43215']]); assert.equal((await v('5 Nowhere Pl'))[0], 'none'); assert.equal((await v('Birch Rd'))[0], 'none');
+  for (const a of ['4050 Route 9', '4050 SR 9', '4050 State Route 9']) assert.deepEqual(await v(a), ['yes', '4050 State Rte 9']); assert.equal((await v('4050 US 9'))[0], 'none');
+  for (const a of ['Rt 9 / Mill Rd', 'Mill Rd and State Route 9', 'mill @ rt 9']) assert.equal((await v(a))[0], 'yes', a); assert.equal((await v('Birch Rd & Mill Rd'))[0], 'none');
+  const at = (await verify('50 Birch Rd')).match; assert.ok(Math.abs(at.lon + 82.97) < 1e-5 && at.lat > 39.98 && at.lat < 39.99);
+  assert.deepEqual([streetKey('I- 70').base, streetKey('Interstate 70').suf], ['#70', 'i']);
+  // calls
+  await q(`UPDATE units SET status='AV'`); await q('UPDATE call_units SET cleared_at=now() WHERE cleared_at IS NULL'); const last = () => one('SELECT * FROM calls ORDER BY id DESC LIMIT 1');
+  const before = (await last()).id, r = await D('NC MED 9999 Birch Rd, fall'); no(r, /no 9999 on it/); assert.deepEqual(r.needAddress, { type: 'MED', address: '9999 Birch Rd', notes: 'fall' }); assert.equal((await last()).id, before);
+  ok(await D('NC MED 50 birch road')); let k = await last(); assert.deepEqual([k.address, k.verified], ['50 Birch Rd', 'yes']); assert.ok(k.lat); ok(await D(`D .${k.short} M1`)); ok(await D('AV M1'));
+  const pick = (await verify('120 Oak St')).candidates[1].id; ok(await D({ code: 'NC', args: { type: 'MED', address: '120 Oak St', pick } })); k = await last(); assert.equal(k.verified, 'yes'); assert.ok(k.lon > -82.9); assert.equal(k.address, '120 Oak St (ZIP 43001)'); assert.deepEqual(await v(k.address), ['yes', k.address]);
+  ok(await D({ code: 'NC', args: { type: 'MED', address: '1 Faraway Rd', unverify: 'Out of county' } })); k = await last(); assert.deepEqual([k.verified, k.unverified_reason], ['override', 'Out of county']); ok(await D(`D .${k.short} M1`)); ok(await D('AV M1'));
+  ok(await U('NC MVA field by the barn')); k = await last(); assert.equal(k.verified, 'no'); const block = await D(`D .${k.short} E1`); no(block, /isn't verified/); assert.equal(block.fixAddress, k.id);
+  ok(await D(`UV .${k.short} No address, field`)); ok(await D(`D .${k.short} E1`)); no(await D(`UV .${k.short}`), /Missing: reason/); ok(await D('AV M1')); ok(await D('AV E1'));
+  ok(await D('NC MED 50 Birch Rd')); k = await last(); assert.match(ok(await D(`ADR .${k.short} 9999 Birch Rd`)).message, /not verified/); no(await D(`D .${k.short} E1`), /isn't verified/); ok(await D(`ADR .${k.short} 60 Birch Rd`)); ok(await D(`D .${k.short} E1`)); ok(await D('AV E1'));
+  await q(`UPDATE settings SET value='false' WHERE key='require_verify'`); ok(await D('NC MED 1 Faraway Rd')); k = await last(); assert.equal(k.verified, 'no'); ok(await D(`D .${k.short} E1`)); ok(await D('AV E1')); await q(`UPDATE settings SET value='true' WHERE key='require_verify'`);
+  // the county's own list
+  assert.match((await loadCsv('a,b\n1,2')).error, /missing: house number/); assert.deepEqual(await loadCsv('LON,LAT,NUMBER,STREET,CITY\n-82.9705,39.9841,50,"Birch Road",Columbus\n,,5,X,\n'), { added: 1, skipped: 1 }); const e = await verify('50 Birch Rd'); assert.deepEqual([e.state, e.match.lat, e.match.exact], ['yes', 39.9841, true]);
+  await q('DELETE FROM streets'); await q('DELETE FROM address_points');
+});
+test('reopen and priority', async () => { ok(await D('PRI 2 1')); ok(await D('X 2 Done')); assert.equal((await one('SELECT status FROM units WHERE id=$1', [M1.id])).status, 'AV'); ok(await D('RO 2')); no(await D('RO 2'), /already open/); });

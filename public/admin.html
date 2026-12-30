@@ -1,0 +1,7 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Admin</title><link rel="icon" href="icon.svg"><link rel="stylesheet" href="vendor/maplibre-gl.css"><link rel="stylesheet" href="app.css"><style>
+body{display:grid;grid-template-rows:auto minmax(0,1fr);height:100dvh}.frame{display:grid;grid-template-columns:190px minmax(0,1fr)}nav{background:var(--panel);border-right:1px solid var(--line);padding:10px 0}nav button{display:block;width:100%;text-align:left;border:0;border-radius:0;background:none;padding:10px 16px}nav button[aria-current]{box-shadow:inset 4px 0 var(--amber);background:var(--raised);font-weight:700}
+#page{overflow:auto;padding:18px 22px}#page>.stack{max-width:1000px}#page table{background:var(--panel)}.off{opacity:.55}
+.step{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.4fr) auto auto;gap:8px;align-items:center}fieldset{border:1px solid var(--line);padding:12px;border-radius:3px;display:grid;gap:10px}legend{padding:0 6px;font-weight:700}
+@media(max-width:700px){body{height:auto}.frame{grid-template-columns:1fr}nav{display:flex;overflow:auto}nav button{width:auto;white-space:nowrap}.step{grid-template-columns:1fr 1fr}}</style></head><body>
+<header class="top"></header><div class="frame"><nav></nav><main id="page"></main></div>
+<script src="vendor/pmtiles.js"></script><script src="vendor/basemaps.js"></script><script type="module" src="admin.js"></script></body></html>
