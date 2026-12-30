@@ -71,7 +71,7 @@ export function topbar(el, { agency, me, here, extra }) {
 export function askFields(cmd, s, args, { hide = [], optional = true } = {}) {
   const fields = cmd.fields.filter((f) => !hide.includes(f.type) && args[f.key] === undefined && (f.required || (optional && f.type !== 'call')));
   if (!fields.length) return Promise.resolve(args);
-  const inOut = cmd.actions.some((a) => a.do === 'unit_login'), list = s.units.filter((u) => (inOut ? !u.on_duty : u.on_duty));
+  const inOut = cmd.actions.some((a) => a.do === 'unit_login'), list = s.units.filter((u) => (inOut ? !u.on_duty || !s.statuses.find((x) => x.code === u.status)?.available : u.on_duty));
   return new Promise((done) => {
     let result = null;
     const inputs = fields.map((f) => {
@@ -109,7 +109,7 @@ export function commandLine(form, { run, commands, state, start }) {
   function openBoxes(cmd) {
     const s = state(), rest = input.value.trim().replace(/^[^\s.]+\s*/, ''), unit = s.as === 'unit', given = start?.(cmd) ?? {};
     const looks = cmd.actions.every((a) => a.do === 'search_calls'), edits = cmd.actions.some((a) => a.do === 'change_call'), dot = /^[.#]?\d+$|^\d{4}-\d+$/.test(rest);
-    const fields = looks || edits ? (edits ? CHANGE_BOXES : cmd.fields.some((f) => f.key === 'unit') ? UNIT_BOXES : CALL_BOXES).map(([key, label, type]) => ({ key, label, type: type ?? 'text' })) : [...cmd.fields.filter((f) => !(unit && ['unit', 'call', 'target'].includes(f.type)))];
+    const fields = looks || edits ? (edits ? CHANGE_BOXES : cmd.fields.some((f) => f.key === 'unit') ? UNIT_BOXES : CALL_BOXES).map(([key, label, type]) => ({ key, label, type: type ?? 'text' })) : [...cmd.fields.filter((f) => !(unit && ['unit', 'units', 'call', 'target'].includes(f.type)))];
     const restKey = looks ? (fields[0].key === 'unit' ? 'unit' : dot ? 'callno' : 'address') : fields[0]?.key;
     if (!fields.length) return false;
     const boxes = fields.map((f, i) => {

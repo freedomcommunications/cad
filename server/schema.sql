@@ -84,3 +84,8 @@ ALTER TABLE call_units ADD COLUMN IF NOT EXISTS vehicle text NOT NULL DEFAULT ''
 ALTER TABLE call_units ADD COLUMN IF NOT EXISTS radio text NOT NULL DEFAULT '';
 ALTER TABLE call_units ADD COLUMN IF NOT EXISTS crew jsonb NOT NULL DEFAULT '[]';
 ALTER TABLE call_units ADD COLUMN IF NOT EXISTS assigned_by int REFERENCES users;
+-- Where a unit is transporting to. Until this is set, a unit's location is its call's address.
+ALTER TABLE call_units ADD COLUMN IF NOT EXISTS dest text NOT NULL DEFAULT '';
+ALTER TABLE call_units ADD COLUMN IF NOT EXISTS dest_address text NOT NULL DEFAULT '';
+ALTER TABLE call_units ADD COLUMN IF NOT EXISTS dest_lat double precision;
+ALTER TABLE call_units ADD COLUMN IF NOT EXISTS dest_lon double precision;

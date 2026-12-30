@@ -46,10 +46,15 @@ const tables = {
       if (a.do === 'create_call' && !(seen.has('type') && seen.has('address'))) throw new Say('A command that creates a call needs Incident type and Address blanks.');
       if (['search_calls', 'print_call'].includes(a.do) && roles.includes('unit')) throw new Say('Searching and printing only work on the dispatch screen, so untick Unit.');
       if (a.do === 'search_calls' && !(seen.has('address') || seen.has('unit'))) throw new Say('A search needs an Address or Unit blank.');
-      if (['unit_login', 'unit_logout'].includes(a.do) && !has(['unit', 'units'])) throw new Say('Logging a unit in or out needs a Unit blank.');
-      if (['unit_login', 'unit_logout'].includes(a.do) && roles.includes('unit')) throw new Say('Only dispatch can log units in and out, so untick Unit. Crews log in by signing on.');
+      if (['unit_login', 'unit_logout', 'preempt'].includes(a.do) && !has(['unit', 'units'])) throw new Say('Logging a unit in or out needs a Unit blank.');
+      if (['unit_logout', 'preempt'].includes(a.do) && roles.includes('unit')) throw new Say('Only dispatch can log units out or preempt them, so untick Unit.');
       if (a.do === 'change_call' && !has(['call', 'target'])) throw new Say('Changing a call needs a Call number blank, or a Unit or call number blank.');
       if (a.do === 'change_call' && roles.includes('unit')) throw new Say('Changing calls only works on the dispatch screen, so untick Unit.');
+      if (['set_dest', 'end_transport'].includes(a.do) && !has(['unit', 'units'])) throw new Say('A transport needs a Unit blank.');
+      if (a.do === 'set_dest') {
+        need(a.text, 'The place to transport to');
+        const odd = [...a.text.matchAll(/\{(\w+)\}/g)].find((m) => !seen.has(m[1])); if (odd) throw new Say(`The place uses {${odd[1]}}, but there's no blank with that name.`);
+      }
       if (a.do === 'unverify' && !seen.has('reason') && !seen.has('note')) throw new Say('Unverifying needs a Reason blank.');
       if (a.do === 'set_field' && !seen.has(a.field)) throw new Say(`Add a blank for the ${String(a.field).replace('_', ' ')} it should change.`);
       if (a.do === 'log') {
@@ -58,7 +63,7 @@ const tables = {
         if (unknown) throw new Say(`The note uses {${unknown[1]}}, but there's no blank with that name.`);
         if (!has(['unit', 'units', 'call', 'target'])) throw new Say('A note needs a Unit or Call number blank, so it knows which call to go on.');
       }
-      actions.push({ do: a.do, ...(a.status && { status: a.status }), ...(a.text && { text: a.text.slice(0, 1000) }), ...(a.field && { field: a.field }) });
+      actions.push({ do: a.do, ...(a.status && { status: a.status }), ...(a.text && { text: a.text.slice(0, 1000) }), ...(a.field && { field: a.field }), ...(a.do === 'set_dest' && a.address && { address: String(a.address).trim().slice(0, 300) }) });
     }
     if (!actions.length) throw new Say('Add at least one step, so the command does something.');
     return { code: c, label: need(b.label, 'Name'), aliases, roles, fields: JSON.stringify(fields), actions: JSON.stringify(actions), button: !!b.button, color: color(b.color), sort: int(b.sort, 100), active: b.active !== false };
@@ -90,7 +95,7 @@ async function saveRow(t, key, body) {
       if (t === 'units') { const s = await one('SELECT code FROM statuses WHERE clears_call AND NOT available ORDER BY sort DESC LIMIT 1') ?? await one('SELECT code FROM statuses ORDER BY sort DESC LIMIT 1'); cols.push('status', 'on_duty'); vals.push(s.code, false); }
       return await one(`INSERT INTO ${t} (${cols}) VALUES (${cols.map((_, i) => `$${i + 1}`)}) RETURNING *`, vals);
     }
-    if (t === 'units' && !row.active && await one('SELECT 1 FROM call_units WHERE unit_id=$1 AND cleared_at IS NULL', [key])) throw new Say('That unit is on a call. Clear it first.');
+    if (t === 'units' && !row.active && await one('SELECT 1 FROM call_units WHERE unit_id=$1 AND cleared_at IS NULL', [key])) throw new Say('That unit is on a call. Preempt it first.');
     if (t === 'statuses' && row.code !== key) {         // keep commands pointing at a renamed status
       return await tx(async (c) => {
         const r = await one(`UPDATE statuses SET ${cols.map((k, i) => `${k}=$${i + 1}`)} WHERE code=$${cols.length + 1} RETURNING *`, [...vals, key], c);

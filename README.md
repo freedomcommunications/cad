@@ -38,16 +38,17 @@ Change any of these, or add your own, under Admin, Commands. Units leave out the
 | `ER M1` | Enroute |
 | `OS M1` | On scene |
 | `TR M1 General Hospital, 1200` | Transport, with destination and starting mileage |
-| `TA M1 1207` | At destination, with ending mileage |
-| `AV M1` | Available, clears the unit from its call. The call closes when its last unit clears |
+| `TRC M1 1207` | Transport complete, with ending mileage. `TA` works too |
+| `TRGW M1` | An example of your own transport command. Add one per hospital under Admin, Commands, Add transport place. It changes the unit's address to that place |
+| `P M1` | Preempt: takes a unit off its call. The call stays open, and goes back to Pending dispatch if no units are left |
 | `L M1` | Log a unit in. It shows in the list, available |
 | `LO M1` | Log a unit out. If its crew is signed on, send it twice to force them out |
-| `UAD M1 fuel` | Unable to dispatch, moves the unit to the Busy list. `AV M1` brings it back |
+| `UAD M1 fuel` | Unable to dispatch, moves the unit to the Busy list. `L M1` brings it back |
 | `OOS M1 repair` | Out of service |
 | `M .12 gate code 44` or `M EMA1 gate code 44` | Add a note to call 12, or to the call EMA1 is on. `N` works too |
 | `CHG .12` or `CHG EMA1` | Change a call. Boxes open with what's there now: address, type, priority and the rest. One line works too: `CHG .12 50 Birch Rd, MVA, 1` |
 | `UV .12 Out of county` | Unverify an address, so the call can be dispatched anyway |
-| `C .12 TRN went by EMA1` | Close a call with a dispo and an optional comment. Set up dispos under Admin, Dispositions |
+| `C .12 TRN went by EMA1` or `C M1 TRN` | Close a call and clear every unit on it, with a dispo and an optional comment. Set up dispos under Admin, Dispositions |
 | `RO .12` | Reopen a closed call. It goes to Pending calls, marked Reopened |
 | `IHQ .12` | Pull up a call by number, open or closed |
 | `IHQ 12 Oak St` | Find every call at an address |

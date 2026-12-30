@@ -8,7 +8,8 @@ const { run } = await import('../server/engine.js');
 let D, U, M1, E1;
 before(async () => {
   await q('DROP SCHEMA public CASCADE'); await q('CREATE SCHEMA public'); await setup(); await setup();
-  assert.equal((await one(`SELECT value FROM settings WHERE key='auto_close'`)).value, true); await q(`UPDATE settings SET value='false' WHERE key='auto_close'`);   // most tests keep calls open; the auto-close test turns it back on
+  // An admin can still make a command that clears a unit. Many tests use one, called AV, to reset between steps.
+  await q(`INSERT INTO commands (code,label,roles,fields,actions) VALUES ('AV','Clear','{dispatcher,unit}','[{"key":"unit","type":"unit","label":"Unit","required":true},{"key":"disposition","type":"text","label":"Disposition","required":false}]','[{"do":"set_status","status":"AV"}]')`);
   const u = await one(`INSERT INTO users (username,name,pass) VALUES ('t','Tess',$1) RETURNING *`, [hashPassword('password1')]);
   for (const c of ['M1', 'E1', '7']) await q(`INSERT INTO units (callsign,status) VALUES ($1,'AV')`, [c]);
   [M1, E1] = await q('SELECT * FROM units ORDER BY id');
@@ -29,7 +30,7 @@ test('a full run stamps every time by itself', async () => {
   assert.deepEqual(Object.keys(cu.times).sort(), ['ARR', 'AV', 'DSP', 'ENR', 'ONS', 'TRN']); assert.ok(cu.cleared_at);
   const log = (await q('SELECT text FROM call_log ORDER BY id')).map((l) => l.text);
   for (const t of ['chest pain, 2 patients', 'Transporting to General Hospital', 'Starting mileage 1200', 'Ending mileage 1207']) assert.ok(log.includes(t), t);
-  assert.match(ok(await D('AV E1')).message, /still open/);
+  assert.match(ok(await D('AV E1')).message, /back in Pending dispatch/);
   ok(await D('X 1 Transported')); assert.equal((await one('SELECT status FROM calls')).status, 'closed');
 });
 test('the timeline cannot be edited', async () => { await assert.rejects(q(`UPDATE call_log SET text='x'`), /cannot be changed/); await assert.rejects(q('DELETE FROM call_log'), /cannot be changed/); });
@@ -176,7 +177,7 @@ test('C closes with a dispo and a comment, typed or from boxes', async () => {
   let k = await mk(); no(await D(`C .${k.short}`), /Missing: dispo/); no(await D(`C .${k.short} ZZZ`), /ZZZ isn't a dispo. Use one of: .*TRN/); assert.equal((await get(k)).status, 'pending');
   ok(await D(`c .${k.short} trn went to Mercy, no change`)); assert.deepEqual([(await get(k)).status, (await get(k)).disposition], ['closed', 'Transported']); assert.deepEqual((await q('SELECT text FROM call_log WHERE call_id=$1 ORDER BY id DESC LIMIT 2', [k.id])).map((x) => x.text), ['Call closed: Transported', 'went to Mercy, no change']);
   no(await D(`C .${k.short} REF`), /is closed/); assert.equal(ok(await D(`IHQ .${k.short}`)).search.callId, k.id); ok(await D(`RO .${k.short}`)); assert.equal((await get(k)).status, 'pending');
-  ok(await D({ code: 'C', args: { call: `.${k.short}`, disposition: 'Refused care', comment: 'signed' } })); assert.equal((await get(k)).disposition, 'Refused care');
+  ok(await D({ code: 'C', args: { target: `.${k.short}`, disposition: 'Refused care', comment: 'signed' } })); assert.equal((await get(k)).disposition, 'Refused care');
   await q(`UPDATE settings SET value='true' WHERE key='auto_close'`); k = await mk(); ok(await D(`D .${k.short} M1`)); ok(await D('AV M1')); assert.deepEqual([(await get(k)).status, (await get(k)).disposition], ['closed', '']); assert.match(ok(await D(`C .${k.short} FA`)).message, /already closed. Dispo is now False alarm/);
   k = await mk(); ok(await D(`D .${k.short} M1`)); ok(await D('AV M1 trn')); assert.equal((await get(k)).disposition, 'Transported'); await q(`UPDATE settings SET value='false' WHERE key='auto_close'`);
   assert.deepEqual(ok(await D({ code: 'UHQ', args: { unit: 'M1', from: '12/1', to: '12/15' }, today: '2026-12-29' })).search, { address: '', unit: 'M1', from: '2026-12-01', to: '2026-12-15' }); no(await D({ code: 'IHQ', args: { address: 'Oak', from: 'soon' } }), /can't read the date soon/);
@@ -204,5 +205,26 @@ test('CHG changes a call by number or by unit', async () => {
   await q(`INSERT INTO address_points (num,name,base,dir,suf,lat,lon) VALUES ('7','Elm St','elm','','st',40,-83)`); const f = ok(await D(`CHG .${n} 99 Elm St, MVA`)); assert.match(f.message, /changed: type, address not changed/); assert.deepEqual([f.fixAddress, f.address], [k.id, '99 Elm St']); c = await get(k.id); assert.deepEqual([c.address, c.type], ['2 New St', 'MVA']);
   no(await D(`CHG .${n} 99 Elm St`), /Address not changed/); ok(await D({ code: 'CHG', args: { target: `.${n}`, address: '99 Elm St', unverify: 'New address' } })); assert.equal((await get(k.id)).verified, 'override'); ok(await D(`CHG .${n} 7 elm street`)); c = await get(k.id); assert.deepEqual([c.address, c.verified, c.lat], ['7 Elm St', 'yes', 40]);
   ok(await D('AV M1')); ok(await D(`C .${n} FA`)); no(await D(`CHG .${n} MED`), /is closed. Reopen/); await q('DELETE FROM address_points');
+});
+test('transport places and TRC', async () => {
+  const { save } = await import('../server/admin.js'); await q('UPDATE call_units SET cleared_at=now() WHERE cleared_at IS NULL'); await q(`UPDATE units SET status='AV', on_duty=true`);
+  const base = { code: 'TRGH', label: 'General', roles: ['dispatcher', 'unit'], fields: [{ key: 'unit', type: 'unit', label: 'Unit', required: true }], actions: [{ do: 'set_status', status: 'TRN' }, { do: 'set_dest', text: 'General Hospital', address: '1 Hospital Dr' }] }; await save('commands', null, base);
+  await assert.rejects(save('commands', null, { ...base, code: 'TRXX', actions: [{ do: 'set_dest', text: '' }] }), /place to transport to/i); await assert.rejects(save('commands', null, { ...base, code: 'TRXX', actions: [{ do: 'set_dest', text: '{nope}' }] }), /no blank/);
+  const cu = () => one('SELECT * FROM call_units WHERE unit_id=$1 ORDER BY id DESC LIMIT 1', [M1.id]), st = async () => (await one('SELECT status FROM units WHERE id=$1', [M1.id])).status, last = async () => (await one('SELECT text FROM call_log ORDER BY id DESC LIMIT 1')).text;
+  no(await D('TRGH M1'), /isn't on a call/); ok(await D('NC MED 1 Trip St')); const n = (await one('SELECT short FROM calls ORDER BY id DESC LIMIT 1')).short; ok(await D(`D .${n} M1`)); no(await D('TRC M1'), /isn't transporting/); assert.equal(await st(), 'DSP');
+  assert.match(ok(await D('TRGH M1')).message, /M1 transporting, to General Hospital/); assert.deepEqual([await st(), (await cu()).dest, (await cu()).dest_address, await last()], ['TRN', 'General Hospital', '1 Hospital Dr', 'Transporting to General Hospital, 1 Hospital Dr']);
+  ok(await U('TRC 1207')); assert.deepEqual([await st(), (await cu()).dest, await last()], ['ARR', 'General Hospital', 'Ending mileage 1207']); assert.ok((await q('SELECT text FROM call_log')).some((l) => l.text === 'Transport complete: General Hospital'));
+  ok(await D('OS M1')); assert.equal((await cu()).dest, ''); ok(await U('TR Mercy, 10')); assert.equal((await cu()).dest, 'Mercy'); ok(await D('TA M1')); ok(await D('AV M1')); await q(`DELETE FROM commands WHERE code='TRGH'`);
+});
+test('no AV: C clears everyone, P takes one unit off, L brings a busy unit back', async () => {
+  const { commands } = await import('../server/defaults.js'); assert.ok(!commands.some((m) => m[0] === 'AV')); await q(`UPDATE commands SET active=false WHERE code='AV'`);
+  await q('UPDATE call_units SET cleared_at=now() WHERE cleared_at IS NULL'); await q(`UPDATE units SET status='AV', on_duty=true`); const get = (id) => one('SELECT * FROM calls WHERE id=$1', [id]), st = async (u) => (await one('SELECT status FROM units WHERE id=$1', [u.id])).status;
+  ok(await D('NC MED 1 Pull St')); const k = await one('SELECT * FROM calls ORDER BY id DESC LIMIT 1'), n = k.short; ok(await D(`D .${n} M1 E1`)); no(await D('AV M1'), /isn't a command/);
+  assert.match(ok(await D('P M1 closer unit found')).message, /M1 available, off call/); assert.deepEqual([(await get(k.id)).status, await st(M1), await st(E1)], ['active', 'AV', 'DSP']); assert.equal((await one('SELECT text FROM call_log ORDER BY id DESC LIMIT 1')).text, 'Preempted: closer unit found'); no(await D('P M1'), /isn't on a call/);
+  await q(`UPDATE settings SET value='true' WHERE key='auto_close'`); assert.match(ok(await D('P E1')).message, /back in Pending dispatch/); assert.equal((await get(k.id)).status, 'pending'); await q(`UPDATE settings SET value='false' WHERE key='auto_close'`);
+  ok(await D(`D .${n} M1 E1`)); no(await D('OOS M1'), /Preempt it first with P M1/); no(await U('P'), /only be used by a dispatcher/); ok(await D('C M1 TRN all done')); assert.deepEqual([(await get(k.id)).status, (await get(k.id)).disposition, await st(M1), await st(E1)], ['closed', 'Transported', 'AV', 'AV']);
+  ok(await D(`RO .${n}`)); ok(await D(`D .${n} M1`)); ok(await D('P M1')); assert.equal((await get(k.id)).reopened, false); ok(await D(`C .${n} FA`));
+  ok(await D('UAD M1 fuel')); no(await D(`D .${n} M1`), /closed|unable/); assert.match(ok(await D('L M1')).message, /M1 available/); no(await D('L M1'), /already logged in and available/); ok(await U('OOS flat tire')); assert.match(ok(await U('L')).message, /M1 available/); no(await U('L E1'), /own unit/);
+  await q(`UPDATE commands SET active=true WHERE code='AV'`);
 });
 test('reopen and priority', async () => { ok(await D('PRI 2 1')); ok(await D('X 2 Done')); assert.equal((await one('SELECT status FROM units WHERE id=$1', [M1.id])).status, 'AV'); ok(await D('RO 2')); no(await D('RO 2'), /already open/); });

@@ -8,7 +8,7 @@ export const statuses = [
   ['TRN', 'Transporting', '#8a63d2', false, false, true, 50],
   ['ARR', 'At destination', '#4a7fd6', false, false, true, 60],
   ['BSY', 'Unable to dispatch', '#7d8b99', false, false, false, 70, true],
-  ['OOS', 'Out of service', '#4b5966', false, true, false, 80],
+  ['OOS', 'Out of service', '#4b5966', false, false, false, 80, true],
 ];
 export const dispositions = [['TRN', 'Transported'], ['REF', 'Refused care'], ['NPF', 'No patient found'], ['CAN', 'Cancelled'], ['FA', 'False alarm'], ['GOA', 'Gone on arrival'], ['OTH', 'Other']];
 export const types = [
@@ -28,9 +28,8 @@ export const commands = [
   ['D', 'Dispatch', ['DISP'], D, [call, { key: 'units', type: 'units', label: 'Units', required: true }], [{ do: 'assign', status: 'DSP' }], true, '#d9a021', 20],
   ['ER', 'Enroute', ['ENR'], B, [unit], [st('ENR')], true, '#d9702b', 30],
   ['OS', 'On scene', ['ONS'], B, [unit], [st('ONS')], true, '#cf3f4f', 40],
-  ['TR', 'Transport', ['TRN'], B, [unit, text('destination', 'Destination', true), num('mileage', 'Starting mileage')], [st('TRN'), log('Transporting to {destination}'), log('Starting mileage {mileage}')], true, '#8a63d2', 50],
-  ['TA', 'At destination', ['ARR'], B, [unit, num('mileage', 'Ending mileage')], [st('ARR'), log('Ending mileage {mileage}')], true, '#4a7fd6', 60],
-  ['AV', 'Available', ['CLR'], B, [unit, text('disposition', 'Disposition')], [st('AV')], true, '#2e9e6b', 70],
+  ['TR', 'Transport', ['TRN'], B, [unit, text('destination', 'Destination', true), num('mileage', 'Starting mileage')], [st('TRN'), { do: 'set_dest', text: '{destination}' }, log('Starting mileage {mileage}')], true, '#8a63d2', 50],
+  ['TRC', 'Transport complete', ['TA', 'ARR'], B, [unit, num('mileage', 'Ending mileage')], [{ do: 'end_transport' }, st('ARR'), log('Ending mileage {mileage}')], true, '#4a7fd6', 60],
   ['UAD', 'UAD', ['BSY'], B, [unit, text('reason', 'Reason')], [st('BSY')], true, '#7d8b99', 80],
   ['OOS', 'Out of service', [], B, [unit, text('reason', 'Reason')], [st('OOS')], true, '#4b5966', 90],
   ['M', 'Add note', ['N', 'NOTE'], B, [{ key: 'target', type: 'target', label: 'Unit or call number', required: true }, text('note', 'Note', true)], [log('{note}')], true, '#3d5468', 100],
@@ -38,13 +37,14 @@ export const commands = [
   ['PRI', 'Change priority', [], D, [call, { key: 'priority', type: 'priority', label: 'Priority (1 is highest)', required: true }], [{ do: 'set_field', field: 'priority' }], false, '#3d5468', 110],
   ['TYP', 'Change type', [], D, [call, { key: 'type', type: 'type', label: 'Incident type', required: true }], [{ do: 'set_field', field: 'type' }], false, '#3d5468', 120],
   ['ADR', 'Change address', [], D, [call, text('address', 'Address', true)], [{ do: 'set_field', field: 'address' }], false, '#3d5468', 130],
-  ['C', 'Close call', ['X', 'CLOSE'], D, [call, { key: 'disposition', type: 'dispo', label: 'Dispo', required: true }, text('comment', 'Comment')], [{ do: 'close_call' }], false, '#3d5468', 140],
+  ['C', 'Close call', ['X', 'CLOSE'], D, [{ key: 'target', type: 'target', label: 'Call or unit', required: true }, { key: 'disposition', type: 'dispo', label: 'Dispo', required: true }, text('comment', 'Comment')], [{ do: 'close_call' }], false, '#3d5468', 140],
   ['RO', 'Reopen call', ['REOPEN'], D, [call], [{ do: 'reopen_call' }], false, '#3d5468', 150],
   ['UV', 'Unverify address', [], D, [call, text('reason', 'Reason', true)], [{ do: 'unverify' }], false, '#3d5468', 135],
-  ['L', 'Log in unit', [], D, [{ key: 'units', type: 'units', label: 'Units', required: true }], [{ do: 'unit_login' }], false, '#3d5468', 92],
+  ['P', 'Preempt', [], D, [{ key: 'units', type: 'units', label: 'Units', required: true }, text('reason', 'Reason')], [{ do: 'preempt' }], false, '#3d5468', 25],
+  ['L', 'Log in unit', [], B, [{ key: 'units', type: 'units', label: 'Units', required: true }], [{ do: 'unit_login' }], false, '#3d5468', 92],
   ['LO', 'Log out unit', [], D, [{ key: 'units', type: 'units', label: 'Units', required: true }], [{ do: 'unit_logout' }], false, '#3d5468', 94],
   ['IHQ', 'Find calls by address or number', [], D, [text('address', 'Address or call number', true)], [{ do: 'search_calls' }], false, '#3d5468', 170],
   ['UHQ', 'Find calls by unit', [], D, [unit], [{ do: 'search_calls' }], false, '#3d5468', 180],
   ['PR', 'Print call', ['PRINT'], D, [call], [{ do: 'print_call' }], false, '#3d5468', 190],
 ];
-export const settings = { agency: 'Advanced CAD', auto_close: true, require_verify: true, map_sync_seconds: 300, map_center: [-98.5, 39.5], map_zoom: 3.5 };
+export const settings = { agency: 'Advanced CAD', auto_close: false, require_verify: true, map_sync_seconds: 300, map_center: [-98.5, 39.5], map_zoom: 3.5 };

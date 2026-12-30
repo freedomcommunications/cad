@@ -90,13 +90,31 @@ export async function setup() {
         await q(`UPDATE commands SET button=false WHERE (code,label) IN (('PRI','Change priority'),('TYP','Change type'),('ADR','Change address'))`, [], c);
         await q(`INSERT INTO settings VALUES ('chg_cmd','true')`, [], c);
       }
+      // 1.0.3: transports move the unit's address, and TRC ends them.
+      if (!(await one(`SELECT 1 FROM settings WHERE key='trc_cmd'`, [], c))) {
+        const def = (x) => JSON.stringify(d.commands.find((m) => m[0] === x)[5]);
+        await q(`UPDATE commands SET actions=$1 WHERE code='TR' AND actions @> '[{"do":"log","text":"Transporting to {destination}"}]'`, [def('TR')], c);
+        await q(`UPDATE commands SET code='TRC', label='Transport complete', aliases='{TA,ARR}', actions=$1 WHERE code='TA' AND label='At destination' AND NOT EXISTS (SELECT 1 FROM commands WHERE code='TRC' OR 'TRC'=ANY(aliases))`, [def('TRC')], c);
+        await q(`INSERT INTO settings VALUES ('trc_cmd','true')`, [], c);
+      }
+      // 1.0.3: AV is gone. C closes a call and clears its units, P takes a unit off a call, and L brings a busy unit back.
+      if (!(await one(`SELECT 1 FROM settings WHERE key='p_cmd'`, [], c))) {
+        const def = (x) => d.commands.find((m) => m[0] === x);
+        await addCommand(def('P'), c, true);
+        await q(`DELETE FROM commands WHERE code='AV' AND label='Available'`, [], c);
+        await q(`UPDATE commands SET fields=$1 WHERE code='C' AND label='Close call'`, [JSON.stringify(def('C')[4])], c);
+        await q(`UPDATE commands SET roles='{dispatcher,unit}' WHERE code='L' AND label='Log in unit'`, [], c);
+        await q(`UPDATE statuses SET clears_call=false, free_only=true WHERE code='OOS' AND label='Out of service'`, [], c);
+        await q(`UPDATE settings SET value='false' WHERE key='auto_close'`, [], c);
+        await q(`INSERT INTO settings VALUES ('p_cmd','true')`, [], c);
+      }
       return;
     }
     for (const s of d.statuses) await q('INSERT INTO statuses (code,label,color,available,clears_call,needs_call,sort,free_only) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [...s.slice(0, 7), !!s[7]], c);
     for (const x of d.dispositions) await q('INSERT INTO dispositions (code,label) VALUES ($1,$2)', x, c);
     for (const t of d.types) await q('INSERT INTO incident_types (code,label,priority,color) VALUES ($1,$2,$3,$4)', t, c);
     for (const m of d.commands) await addCommand(m, c);
-    for (const [k, v] of Object.entries({ ...d.settings, seeded: true, units_create: true, note_m: true, search_cmds: true, no_rc: true, closes_itself: true, uv: true, duty: true, c_cmd: true, chg_cmd: true })) await q('INSERT INTO settings VALUES ($1,$2)', [k, JSON.stringify(v)], c);
+    for (const [k, v] of Object.entries({ ...d.settings, seeded: true, units_create: true, note_m: true, search_cmds: true, no_rc: true, closes_itself: true, uv: true, duty: true, c_cmd: true, chg_cmd: true, trc_cmd: true, p_cmd: true })) await q('INSERT INTO settings VALUES ($1,$2)', [k, JSON.stringify(v)], c);
   });
 }
 export async function getSettings(c = pool) {
