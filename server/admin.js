@@ -46,7 +46,7 @@ const tables = {
       if (a.do === 'create_call' && !(seen.has('type') && seen.has('address'))) throw new Say('A command that creates a call needs Incident type and Address blanks.');
       if (['search_calls', 'print_call'].includes(a.do) && roles.includes('unit')) throw new Say('Searching and printing only work on the dispatch screen, so untick Unit.');
       if (a.do === 'search_calls' && !(seen.has('address') || seen.has('unit'))) throw new Say('A search needs an Address or Unit blank.');
-      if (['unit_login', 'unit_logout', 'preempt'].includes(a.do) && !has(['unit', 'units'])) throw new Say('Logging a unit in or out needs a Unit blank.');
+      if (['unit_login', 'unit_logout', 'preempt', 'clear_unit'].includes(a.do) && !has(['unit', 'units'])) throw new Say('Logging a unit in or out needs a Unit blank.');
       if (['unit_logout', 'preempt'].includes(a.do) && roles.includes('unit')) throw new Say('Only dispatch can log units out or preempt them, so untick Unit.');
       if (a.do === 'change_call' && !has(['call', 'target'])) throw new Say('Changing a call needs a Call number blank, or a Unit or call number blank.');
       if (a.do === 'change_call' && roles.includes('unit')) throw new Say('Changing calls only works on the dispatch screen, so untick Unit.');
@@ -55,6 +55,7 @@ const tables = {
         need(a.text, 'The place to transport to');
         const odd = [...a.text.matchAll(/\{(\w+)\}/g)].find((m) => !seen.has(m[1])); if (odd) throw new Say(`The place uses {${odd[1]}}, but there's no blank with that name.`);
       }
+      if (a.do === 'clear_unit' && !fields.some((f) => f.key === 'disposition' && f.type === 'dispo' && f.required)) throw new Say('Clearing with a dispo needs a Dispo blank that must be filled in.');
       if (a.do === 'unverify' && !seen.has('reason') && !seen.has('note')) throw new Say('Unverifying needs a Reason blank.');
       if (a.do === 'set_field' && !seen.has(a.field)) throw new Say(`Add a blank for the ${String(a.field).replace('_', ' ')} it should change.`);
       if (a.do === 'log') {

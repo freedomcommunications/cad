@@ -6,7 +6,7 @@ import { takeDates, boxDates } from './dates.js';
 
 export class Say extends Error { constructor(m, extra) { super(m); this.extra = extra; } }                       // a message meant for the person at the screen
 export const FIELD_TYPES = ['unit', 'units', 'call', 'target', 'type', 'dispo', 'priority', 'text', 'number'];
-export const ACTIONS = ['create_call', 'assign', 'set_status', 'log', 'set_field', 'close_call', 'reopen_call', 'open_call', 'search_calls', 'print_call', 'unverify', 'unit_login', 'unit_logout', 'change_call', 'set_dest', 'end_transport', 'preempt'];
+export const ACTIONS = ['create_call', 'assign', 'set_status', 'log', 'set_field', 'close_call', 'reopen_call', 'open_call', 'search_calls', 'print_call', 'unverify', 'unit_login', 'unit_logout', 'change_call', 'set_dest', 'end_transport', 'preempt', 'clear_unit'];
 const SETTABLE = ['priority', 'type', 'address', 'cross_street', 'caller', 'phone'];
 
 /** The command word: everything up to a space or a dot, so "D .12" and "D.12" both start with D. */
@@ -225,7 +225,7 @@ async function execute(ctx, input, c) {
   const crewOf = async (u) => q('SELECT DISTINCT x.username, x.name FROM sessions s JOIN users x ON x.id=s.user_id WHERE s.unit_id=$1 ORDER BY 1', [u.id], c);
   const attach = async (k, u) => q('INSERT INTO call_units (call_id,unit_id,assigned_at,assigned_by,grp,vehicle,radio,crew) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [k.id, u.id, at, ctx.user.id, u.grp, u.vehicle, u.radio, JSON.stringify(await crewOf(u))], c);
 
-  async function setStatus(u, s, extra, { as = s.label, keepOpen = false } = {}) {
+  async function setStatus(u, s, extra, { as = s.label, keepOpen = false, finish = false } = {}) {
     if (!u.on_duty) throw new Say(`${u.callsign} is logged out. Log it in with L ${u.callsign}.`);
     const cu = await current(u);
     if (s.free_only && cu) throw new Say(`${u.callsign} is on call ${cu.short}. Preempt it first with P ${u.callsign}.`);
@@ -242,7 +242,7 @@ async function execute(ctx, input, c) {
       await write(cu.call_id, u.id, `${as}${extra ? `: ${extra}` : ''}`, when);
       if (s.clears_call && !(await one('SELECT 1 FROM call_units WHERE call_id=$1 AND cleared_at IS NULL', [cu.call_id], c))) {
         const k = await one('SELECT * FROM calls WHERE id=$1', [cu.call_id], c);
-        if (settings.auto_close && !keepOpen) { await close(k, v.disposition); lines.push(`Call ${k.short} closed`); }
+        if (finish || (settings.auto_close && !keepOpen)) { await close(k, v.disposition); lines.push(`Call ${k.short} closed`); }
         else { await q(`UPDATE calls SET status='pending' WHERE id=$1`, [k.id], c); lines.push(`Call ${k.short} is back in Pending dispatch`); }
       }
     }
@@ -355,6 +355,17 @@ async function execute(ctx, input, c) {
         await setStatus(u, free, v.reason, { as: 'Preempted', keepOpen: true }); lines.push(`off call ${cu.short}`);
         await q('UPDATE calls SET reopened=false WHERE id=$1', [cu.call_id], c);          // it needs a unit again, so it can't look like one that was only reopened
         await q(`UPDATE units SET status_note='' WHERE id=$1`, [u.id], c);
+      }
+    } else if (a.do === 'clear_unit') {
+      // A crew clearing with a dispo. Other units keep working; the last one to clear closes the call.
+      if (!units.length) throw new Say(`Which unit? ${fmt()}`);
+      const free = await one('SELECT * FROM statuses WHERE available AND clears_call ORDER BY sort LIMIT 1', [], c); if (!free) throw new Say('No status is marked as both available and clears the call. Fix it on the admin page.');
+      for (const u of units) {
+        const cu = await current(u); if (!cu) throw new Say(`${u.callsign} isn't on a call.`);
+        if (v.comment) await write(cu.call_id, u.id, v.comment);
+        await setStatus(u, free, v.disposition, { as: 'Cleared', finish: true });
+        await q(`UPDATE units SET status_note='' WHERE id=$1`, [u.id], c);
+        if (await one('SELECT 1 FROM call_units WHERE call_id=$1 AND cleared_at IS NULL', [cu.call_id], c)) lines.push(`other units are still on call ${cu.short}`);
       }
     } else if (a.do === 'set_dest') {
       const to = (template(a.text ?? '', v) ?? '').trim().slice(0, 300); if (!to) continue;

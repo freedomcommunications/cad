@@ -19,6 +19,10 @@ function keep(e) {
   if (a && u) { u.status = a.status; u.status_at = new Date(e.madeAt + skew).toISOString(); const c = mine(); if (c && s.statuses.find((x) => x.code === a.status)?.clears_call) c.units = c.units.filter((id) => id !== u.id);
     // Show the new destination right away, before it has been sent.
     const to = cmd.actions.find((x) => x.do === 'set_dest'); if (to) { u.dest = to.text.replace(/\{(\w+)\}/g, (_, k) => e.args?.[k] ?? '').trim() || 'Destination saved'; u.dest_address = to.address ?? ''; u.dest_lat = null; } else if (!cmd.actions.some((x) => x.do === 'end_transport')) u.dest = ''; }
+  if (u && cmd?.actions.some((x) => x.do === 'clear_unit')) {
+    const c = mine(), free = s.statuses.find((x) => x.available); if (free) { u.status = free.code; u.status_at = new Date(e.madeAt + skew).toISOString(); } u.dest = '';
+    if (c) { c.units = c.units.filter((id) => id !== u.id); if (!c.units.length) s.calls = s.calls.filter((x) => x !== c); }
+  }
   say(`${cmd?.label ?? code} saved. It will send when you're back in range.`); draw();
 }
 async function flush() {
@@ -37,7 +41,18 @@ async function flush() {
   if (refused.length) dialog('Some updates were not accepted', h('div.stack', null, h('p', null, 'Tell dispatch about these:'), h('ul', null, refused.map(([t, m]) => h('li', null, `${time(t)}: ${m}`)))));
 }
 function link(up) { online = up; if (started) draw(); }
-const press = async (cmd) => { const a = await askFields(cmd, s, {}, { hide: ['unit', 'units', 'call', 'target'] }); if (a) run({ code: cmd.code, args: a }); };
+/** Clearing asks how the call ended. There's no way past it without picking a dispo. */
+function clearCall(cmd) {
+  const c = mine(), others = c.units.filter((id) => id !== s.me.unitId).map((id) => s.units.find((x) => x.id === id)?.callsign).filter(Boolean), comment = h('textarea', { rows: 2, autocomplete: 'off' }), send = h('button.main', { disabled: true, style: { padding: '14px', fontSize: '17px' } }, 'Clear');
+  let chosen = null; const picks = s.dispos.map((x) => h('button', { type: 'button', 'aria-pressed': 'false', onclick: () => { chosen = x; picks.forEach((b, i) => { b.setAttribute('aria-pressed', s.dispos[i] === x); }); send.disabled = false; } }, x.label));
+  const d = dialog('Choose a dispo', h('form.stack', { onsubmit: async (e) => {
+    e.preventDefault(); if (!chosen || send.disabled) return; send.disabled = true;
+    if (mine()?.id !== c.id) { d.close(); say('Your call changed while this was open, so nothing was cleared.', false); return; }
+    if (await run({ code: cmd.code, args: { disposition: chosen.code, ...(comment.value.trim() && { comment: comment.value.trim() }) } })) d.close(); else send.disabled = false;
+  } }, s.dispos.length ? h('div.dispos', { role: 'group', 'aria-label': 'Dispo' }, picks) : h('p.bad', null, 'There are no dispos set up. An admin can add them under Admin, Dispositions.'), h('label.f', null, 'Comment (optional)', comment), others.length > 0 && h('p.soft', null, `${others.join(', ')} ${others.length > 1 ? 'are' : 'is'} still on this call, so it stays open.`), send));
+}
+const press = async (cmd) => {
+  if (cmd.actions.some((x) => x.do === 'clear_unit')) return clearCall(cmd); const a = await askFields(cmd, s, {}, { hide: ['unit', 'units', 'call', 'target'] }); if (a) run({ code: cmd.code, args: a }); };
 
 // The note box stays tied to the call you started typing on, even if you're moved to another one mid-sentence.
 let noteCall = null;
@@ -64,7 +79,7 @@ function draw() {
   if (!u) return;
   // "Back in service" only shows while the crew is busy or out of service. Dispatch clears them from calls.
   const does = (x, k) => x.actions.some((a) => a.do === k), away = !c && !st.available;
-  fill($('.acts'), s.commands.filter((x) => (does(x, 'unit_login') ? away : (x.button && x !== noteCmd()) || does(x, 'create_call'))).map((x) => { const back = does(x, 'unit_login'), color = back ? s.statuses.find((y) => y.available)?.color ?? x.color : x.color; return h('button', { style: { background: color, color: inkOn(color) }, onclick: () => press(x) }, back ? 'Back in service' : x.label); }));
+  fill($('.acts'), s.commands.filter((x) => (does(x, 'unit_login') ? away : does(x, 'clear_unit') ? !!c : (x.button && x !== noteCmd()) || does(x, 'create_call'))).map((x) => { const back = does(x, 'unit_login'), color = back ? s.statuses.find((y) => y.available)?.color ?? x.color : x.color; return h('button', { style: { background: color, color: inkOn(color) }, onclick: () => press(x) }, back ? 'Back in service' : x.label); }));
   if (tab === 'all') fill($('#view'), s.calls.length ? h('table', null, h('thead', null, h('tr', null, ['No.', 'Type', 'Address', 'Units', 'Age'].map((x) => h('th', null, x)))), h('tbody', null, s.calls.map((k) => h(`tr.pick${k === c ? '.on' : ''}`, { onclick: () => map?.go(k) }, h('td', null, h('b', null, k.short)), h('td', null, chip(k.type, s.types.find((t) => t.code === k.type).color)), h('td', null, k.address), h('td', null, k.units.map((id) => s.units.find((x) => x.id === id)?.callsign).join(' ') || (k.reopened ? 'Reopened' : 'Waiting')), h('td', null, since(k.created_at, now)))))) : h('p.empty', null, 'No open calls.'));
   else fill($('#view'), c ? [h('div.stack', { style: { padding: '14px' } }, h('div.row', null, chip(s.types.find((t) => t.code === c.type).label, s.types.find((t) => t.code === c.type).color), h('span', null, `Priority ${c.priority}`), h('span.soft', null, `Call ${c.short}, received ${time(c.created_at)}`)), u.dest ? [h('div.addr', null, u.dest), u.dest_address && h('div', { style: { fontSize: '17px' } }, u.dest_address), h('div.soft', null, `Call address: ${c.address}`)] : h('div.addr', null, c.address), c.verified === 'override' && h('div', null, h('span.tag.warn', null, 'Address unverified'), ` ${c.unverified_reason}`), c.verified === 'no' && h('div', null, h('span.tag.no', null, 'Address not verified')), c.details.weapons && h('div', null, h('span.tag.no', null, 'Weapons'), ` ${c.details.weapons}`), c.cross_street && h('div', null, `Cross street: ${c.cross_street}`), CALL_DETAILS.filter(([k]) => k !== 'weapons' && c.details[k]).map(([k, l]) => h('div', null, `${l}: ${c.details[k]}`)), (c.caller || c.phone) && h('div', null, 'Caller: ', c.caller, ' ', c.phone && h('a', { href: `tel:${c.phone}`, style: { color: 'inherit' } }, c.phone)), (u.dest ? u.dest_lat != null : c.lat != null) && h('div', null, h('button', { onclick: () => { map?.go(u.dest ? { lat: u.dest_lat, lon: u.dest_lon } : c); if (matchMedia('(max-width:800px)').matches) { tab = 'map'; document.body.classList.add('showmap'); draw(); } } }, 'Show on map'))), detail?.call.id === c.id && logList(detail.log)] : h('p.empty', null, "You're not on a call. New calls appear here on their own, or press New call to start one."),
     h('div', { id: 'offmap', style: { padding: '14px' } }, mapCopy()));

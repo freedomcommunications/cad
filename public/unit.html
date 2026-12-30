@@ -6,6 +6,7 @@ body{display:grid;grid-template-rows:auto auto minmax(0,1fr) auto auto auto;heig
 .acts{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;padding:10px;background:var(--panel);border-top:1px solid var(--line)}.acts button{min-height:52px;font-weight:700;border:0}
 .addr{font-size:24px;font-weight:700;line-height:1.2}.top{flex-wrap:wrap;gap:6px 14px}
 .maptab{display:none}
+.dispos{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px}.dispos button{min-height:50px;font-weight:700}.dispos button[aria-pressed=true]{background:var(--amber);border-color:var(--amber);color:var(--amber-ink)}
 .notebox{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 8px;padding:10px 10px 0;background:var(--panel);border-top:1px solid var(--line)}.notebox label{grid-column:1/-1;color:var(--soft)}.notebox textarea{resize:none;font-size:16px}.notebox+.acts{border-top:0}
 @media(max-width:800px){.work{grid-template-columns:1fr}.work>*{grid-area:1/1}.maptab{display:block}body:not(.showmap) #map{visibility:hidden}body.showmap #side>:not(.tabs){display:none}body.showmap #side{align-self:start;z-index:3}body.showmap #map{margin-top:40px}.cmd>label,.cmd .hint{display:none}.acts{grid-template-columns:repeat(3,1fr);gap:6px;padding:6px}.acts button{min-height:46px;padding:4px}.cmd{flex-wrap:wrap}.cmd .say{flex-basis:100%!important}}
 </style></head><body>

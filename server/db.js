@@ -108,13 +108,18 @@ export async function setup() {
         await q(`UPDATE settings SET value='false' WHERE key='auto_close'`, [], c);
         await q(`INSERT INTO settings VALUES ('p_cmd','true')`, [], c);
       }
+      // 1.0.3: crews get a Clear button that asks for a dispo.
+      if (!(await one(`SELECT 1 FROM settings WHERE key='clr_cmd'`, [], c))) {
+        await addCommand(d.commands.find((m) => m[0] === 'CLR'), c, true);
+        await q(`INSERT INTO settings VALUES ('clr_cmd','true')`, [], c);
+      }
       return;
     }
     for (const s of d.statuses) await q('INSERT INTO statuses (code,label,color,available,clears_call,needs_call,sort,free_only) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)', [...s.slice(0, 7), !!s[7]], c);
     for (const x of d.dispositions) await q('INSERT INTO dispositions (code,label) VALUES ($1,$2)', x, c);
     for (const t of d.types) await q('INSERT INTO incident_types (code,label,priority,color) VALUES ($1,$2,$3,$4)', t, c);
     for (const m of d.commands) await addCommand(m, c);
-    for (const [k, v] of Object.entries({ ...d.settings, seeded: true, units_create: true, note_m: true, search_cmds: true, no_rc: true, closes_itself: true, uv: true, duty: true, c_cmd: true, chg_cmd: true, trc_cmd: true, p_cmd: true })) await q('INSERT INTO settings VALUES ($1,$2)', [k, JSON.stringify(v)], c);
+    for (const [k, v] of Object.entries({ ...d.settings, seeded: true, units_create: true, note_m: true, search_cmds: true, no_rc: true, closes_itself: true, uv: true, duty: true, c_cmd: true, chg_cmd: true, trc_cmd: true, p_cmd: true, clr_cmd: true })) await q('INSERT INTO settings VALUES ($1,$2)', [k, JSON.stringify(v)], c);
   });
 }
 export async function getSettings(c = pool) {

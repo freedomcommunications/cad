@@ -227,4 +227,10 @@ test('no AV: C clears everyone, P takes one unit off, L brings a busy unit back'
   ok(await D('UAD M1 fuel')); no(await D(`D .${n} M1`), /closed|unable/); assert.match(ok(await D('L M1')).message, /M1 available/); no(await D('L M1'), /already logged in and available/); ok(await U('OOS flat tire')); assert.match(ok(await U('L')).message, /M1 available/); no(await U('L E1'), /own unit/);
   await q(`UPDATE commands SET active=true WHERE code='AV'`);
 });
+test('a crew clears with a dispo, and the last one closes the call', async () => {
+  await q('UPDATE call_units SET cleared_at=now() WHERE cleared_at IS NULL'); await q(`UPDATE units SET status='AV', on_duty=true`); ok(await D('NC MED 1 Clear St')); const k = await one('SELECT * FROM calls ORDER BY id DESC LIMIT 1'), get = () => one('SELECT * FROM calls WHERE id=$1', [k.id]);
+  no(await U('CLR TRN'), /isn't on a call/); ok(await D(`D .${k.short} M1 E1`)); no(await U('CLR'), /Missing: dispo/); no(await U('CLR ZZZ'), /isn't a dispo/); assert.equal((await one('SELECT status FROM units WHERE id=$1', [M1.id])).status, 'DSP');
+  assert.match(ok(await U('CLR REF patient signed')).message, /other units are still on call/); assert.equal((await get()).status, 'active'); assert.deepEqual((await q('SELECT text FROM call_log WHERE call_id=$1 ORDER BY id DESC LIMIT 2', [k.id])).map((x) => x.text), ['Cleared: Refused care', 'patient signed']);
+  assert.match(ok(await U('CLR trn', {}, E1)).message, new RegExp(`Call ${k.short} closed`)); assert.deepEqual([(await get()).status, (await get()).disposition], ['closed', 'Transported']); no(await D('CLR M1 TRN'), /only be used by a unit/);
+});
 test('reopen and priority', async () => { ok(await D('PRI 2 1')); ok(await D('X 2 Done')); assert.equal((await one('SELECT status FROM units WHERE id=$1', [M1.id])).status, 'AV'); ok(await D('RO 2')); no(await D('RO 2'), /already open/); });
