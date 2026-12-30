@@ -90,7 +90,7 @@ export function askFields(cmd, s, args, { hide = [], optional = true } = {}) {
     inputs[0][1].focus();
   });
 }
-export const logList = (log) => h('ul.log', null, log.map((l) => h('li', null, h('time', { title: `${stamp(l.at)}, entered by ${l.by ?? 'system'}` }, time(l.at)), h('b', null, l.callsign ?? ''), h('p', null, l.text, new Date(l.received_at) - new Date(l.at) > 5000 && h('span.soft', null, ` (sent late, received ${time(l.received_at)})`)))));
+export const logList = (log) => h('ul.log.who', null, h('li.heads', { 'aria-hidden': true }, h('span', null, 'Time'), h('span', null, 'Unit'), h('span', null, 'What happened'), h('span', null, 'Entered by')), log.map((l) => h('li', null, h('time', { title: `${stamp(l.at)}, entered by ${l.by ?? 'system'}` }, time(l.at)), h('b', null, l.callsign ?? ''), h('p', null, l.text, new Date(l.received_at) - new Date(l.at) > 5000 && h('span.soft', null, ` (sent late, received ${time(l.received_at)})`)), h('span.by', null, l.by ?? ''))));
 export function timesTable(d) {
   const first = (s) => Math.min(...d.units.map((u) => (u.times[s.code] ? +new Date(u.times[s.code]) : Infinity)));   // columns run in the order things happened
   const used = d.statuses.filter((s) => first(s) < Infinity).sort((a, b) => first(a) - first(b));
