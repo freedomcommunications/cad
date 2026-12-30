@@ -18,7 +18,7 @@ Open **Admin, Updates** and press the button. Your data is backed up first, and 
 
 ## Publish a new version
 
-Raise the version in `package.json` and push. GitHub tests it, builds it and publishes the release.
+Push your changes, then push a tag like `v1.0.1`. GitHub tests it, builds it and publishes the release. The tag is the version number.
 
 ## First steps
 

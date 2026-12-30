@@ -1,11 +1,14 @@
-# Every push is tested. When the version in package.json is new, GitHub also builds and publishes that release.
+# Every push to main is tested. Pushing a tag like v1.0.0 also builds that version and publishes it as a release.
+# Making a release on github.com with a new tag works too: the files are added to it.
 name: Test and release
 on:
   push:
     branches: [main, master]
+    tags: ['v*', '[0-9]*']
 permissions:
   contents: write
-concurrency: release
+concurrency:
+  group: ${{ github.ref }}
 jobs:
   release:
     runs-on: ubuntu-latest
@@ -22,11 +25,12 @@ jobs:
       - run: npm ci
       - run: npm test
         env: { TEST_DATABASE_URL: 'postgres://postgres:test@127.0.0.1:5432/cad_test' }
-      - run: bash deploy/build.sh "$GITHUB_REPOSITORY"
-      - name: Publish if this version is new
-        env: { GH_TOKEN: '${{ github.token }}' }
+      - name: Build and publish the tagged version
+        if: github.ref_type == 'tag'
+        env: { GH_TOKEN: '${{ github.token }}', TAG: '${{ github.ref_name }}' }
         run: |
-          V="v$(node -p "require('./package.json').version")"
-          if gh release view "$V" >/dev/null 2>&1; then echo "$V is already published. Raise the version in package.json to release."; exit 0; fi
+          bash deploy/build.sh "$GITHUB_REPOSITORY" "$TAG"
           printf 'Install on Ubuntu Server:\n\n```\ncurl -fsSL https://github.com/%s/releases/latest/download/get.sh -o get.sh && sudo bash get.sh\n```\n\nAlready installed? Use Admin, Updates.\n' "$GITHUB_REPOSITORY" > notes.md
-          gh release create "$V" dist/advanced-cad.tar.gz dist/advanced-cad.tar.gz.sha256 dist/get.sh --title "Advanced CAD $V" --notes-file notes.md --target "$GITHUB_SHA"
+          FILES="dist/advanced-cad.tar.gz dist/advanced-cad.tar.gz.sha256 dist/get.sh"
+          if gh release view "$TAG" >/dev/null 2>&1; then gh release upload "$TAG" $FILES --clobber
+          else gh release create "$TAG" $FILES --verify-tag --latest --title "Advanced CAD $TAG" --notes-file notes.md; fi
